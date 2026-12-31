@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 
@@ -54,6 +54,7 @@
       <div>
         <button id="open-admin" hidden>Deltakere</button>
         <button id="open-sharing">Hvem ser pushupsene mine?</button>
+        <button id="open-name">Endre navn</button>
         <button id="open-password">Bytt passord</button>
         <button id="logout">Logg ut</button>
       </div>
@@ -159,6 +160,15 @@
   </form>
 </dialog>
 
+<dialog id="name" aria-labelledby="name-title">
+  <div class="dialog-head"><h2 id="name-title">Endre navn</h2><button class="link" data-close>Lukk</button></div>
+  <form id="name-form">
+    <label>Navnet ditt på ledertavlen <input name="name" maxlength="30" autocomplete="off" required></label>
+    <button class="primary">Lagre</button>
+    <p class="status" role="status"></p>
+  </form>
+</dialog>
+
 <dialog id="password" aria-labelledby="password-title">
   <div class="dialog-head"><h2 id="password-title">Bytt passord</h2><button class="link" data-close>Lukk</button></div>
   <form id="password-form">
@@ -170,7 +180,7 @@
 </dialog>
 
 <!-- Øk v-tallet her og på style.css når filene endres. Ellers kan nettleseren blande gammel og ny versjon. -->
-<script type="module" src="app.js?v=3"></script>
+<script type="module" src="app.js?v=4"></script>
 <script>
   setTimeout(() => {
     document.getElementById("loading").textContent =

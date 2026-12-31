@@ -30,7 +30,8 @@ Første gang du logger inn, velger du navnet ditt. Deretter legger du til andre 
 
 ## Hvem kan gjøre hva
 
-- Bare du kan legge til deltakere, endre navn og fjerne tilgang.
+- Bare du kan legge til deltakere og fjerne tilgang.
+- Hver deltaker kan endre sitt eget navn under **Meny → Endre navn**. Du kan endre alles.
 - Hver deltaker fører bare sine egne tall, og velger under **Meny → Hvem ser pushupsene mine?** om alle eller bare utvalgte får se dem.
 - Alle deltakere ser navnene på de andre, og sin egen plass blant alle.
 - På nettsiden følger du de samme reglene som de andre. I Firebase-konsollen kan du likevel se og endre alt, siden du eier prosjektet.

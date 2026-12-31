@@ -40,11 +40,15 @@ service cloud.firestore {
     // Navn og tilgang. Alle deltakere ser navnene.
     match /players/{uid} {
       allow read: if isAdmin() || isPlayer();
-      // Bare administratoren legger til folk, endrer navn og fjerner tilgang.
+      // Bare administratoren legger til folk, fjerner tilgang og endrer andres navn.
       allow create, update: if isAdmin()
         && request.resource.data.keys().hasOnly(['name', 'active'])
         && validName(request.resource.data.name)
         && request.resource.data.active is bool;
+      // Hver deltaker kan endre sitt eget navn, men ikke sin egen tilgang.
+      allow update: if isPlayer() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+        && validName(request.resource.data.name);
     }
 
     // Pushups per dag. Eieren velger om alle eller bare utvalgte får lese dem.

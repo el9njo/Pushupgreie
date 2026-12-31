@@ -421,6 +421,23 @@ onSubmit($("setup-form"), ({ name }) => {
   return batch.commit();
 });
 
+$("open-name").addEventListener("click", () => {
+  const input = $("name-form").elements.name;
+  input.value = me().name;
+  status($("name-form"), "");
+  $("name").showModal();
+  input.select();
+});
+onSubmit($("name-form"), async (data) => {
+  const form = $("name-form");
+  const name = data.name.trim();
+  if (!name) return status(form, "Skriv inn et navn.", true);
+  const taken = people.some((p) => p.id !== user.uid && p.name.toLowerCase() === name.toLowerCase());
+  if (taken) return status(form, "En annen deltaker bruker allerede dette navnet.", true);
+  await updateDoc(doc(db, "players", user.uid), { name });
+  status(form, `Lagret. Du heter nå ${name}.`);
+});
+
 // ---------- Hvem som ser tallene mine ----------
 
 $("open-sharing").addEventListener("click", () => {

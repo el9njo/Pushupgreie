@@ -5,7 +5,7 @@ service cloud.firestore {
 
     // Bytt ut med din egen UID (samme som adminUid i config.js).
     function isAdmin() {
-      return request.auth != null && request.auth.uid == 'LIM_INN_DIN_UID';
+      return request.auth != null && request.auth.uid == 'MqqiDW3souO3BGAj8pbVlDzk3F32';
     }
 
     // En konto alene gir ikke tilgang. Administratoren må ha lagt inn personen.

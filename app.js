@@ -6,7 +6,7 @@ import {
   reauthenticateWithCredential, EmailAuthProvider,
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
 import {
-  getFirestore, collection, doc, onSnapshot, setDoc, updateDoc, deleteField, FieldPath,
+  getFirestore, collection, doc, onSnapshot, getDoc, updateDoc, writeBatch, query, where, deleteField, FieldPath,
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 
 const YEAR = 2027;
@@ -33,14 +33,31 @@ const clamp = (day) => Math.min(Math.max(day, 1), DAYS);
 // ---------- Tilstand ----------
 
 let auth, db, user;
-let players = [];
+// Data fra databasen. Se README for hva som ligger hvor, og hvem som kan lese det.
+let people = [];     // navn og tilgang for alle deltakere
+let myLog = null;    // mine egne pushups og hvem som får se dem
+let openLogs = {};   // tallene til dem som viser seg for alle
+let sharedLogs = {}; // tallene til dem som har valgt meg
+let scores = [];     // totalene til alle, uten navn
+let myScoreId = null;
+let scoreChecked = false;
+
 let today = dayNow();
 let selected = clamp(today);
 let draft = null; // det som er skrevet i feltet, men ikke lagret
 let month = dateOf(selected).getUTCMonth(); // måneden kalenderen viser
-let stopListening = null;
+let listeners = [];
 
-const me = () => players.find((p) => p.id === user?.uid);
+const me = () => {
+  const p = people.find((x) => x.id === user?.uid);
+  return p && myLog ? { ...p, ...myLog } : undefined;
+};
+// Deltakerne jeg får se tallene til, med meg selv.
+const visiblePlayers = () => people.filter((p) => p.active)
+  .map((p) => ({ ...p, days: p.id === user.uid ? myLog.days : (openLogs[p.id] ?? sharedLogs[p.id])?.days }))
+  .filter((p) => p.days);
+// Plass blant alle deltakere, også dem jeg ikke ser. Likt antall gir delt plass.
+const placeOf = (total) => scores.filter((x) => x.active && x.total > total).length + 1;
 const sum = (p) => Object.values(p.days).reduce((a, b) => a + b, 0);
 
 function show(id) {
@@ -139,11 +156,13 @@ function renderSave(count, locked) {
 function renderBoard(mine) {
   const total = sum(mine);
   const goal = today < 1 ? 0 : goalSum(clamp(today));
-  const rows = players.filter((p) => p.active)
+  const rows = visiblePlayers()
     .map((p) => ({ ...p, total: sum(p) }))
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "nb"));
 
   $("total").textContent = nf.format(total);
+  const all = scores.filter((x) => x.active).length;
+  $("my-place").textContent = all ? `${placeOf(total)}. plass av ${all}` : "";
   const ahead = rows.filter((p) => p.total > total).at(-1);
   const behind = rows.find((p) => p.total < total);
   const equal = rows.find((p) => p.total === total && p.id !== user.uid);
@@ -168,7 +187,7 @@ function renderBoard(mine) {
       li.append(span);
       return span;
     };
-    cell("place", rows.findIndex((r) => r.total === p.total) + 1); // likt antall gir delt plass
+    cell("place", placeOf(p.total));
     cell("name", p.name);
     cell("sum", nf.format(p.total));
     const bar = document.createElement("i");
@@ -239,7 +258,7 @@ function showTab(tab) {
 }
 
 function renderPeople() {
-  const sorted = [...players].sort((a, b) => a.name.localeCompare(b.name, "nb"));
+  const sorted = [...people].sort((a, b) => a.name.localeCompare(b.name, "nb"));
   $("people").replaceChildren(...sorted.map((p) => {
     const li = document.createElement("li");
     const name = document.createElement("span");
@@ -247,7 +266,7 @@ function renderPeople() {
     name.classList.toggle("off", !p.active);
     li.append(name);
 
-    const action = (label, change) => {
+    const action = (label, change, save) => {
       const b = document.createElement("button");
       b.className = "link";
       b.textContent = label;
@@ -256,7 +275,7 @@ function renderPeople() {
         if (!data) return;
         $("people-status").textContent = "";
         try {
-          await updateDoc(doc(db, "players", p.id), data);
+          await save(data);
         } catch (e) {
           $("people-status").textContent = errorText(e);
         }
@@ -266,8 +285,16 @@ function renderPeople() {
     action("Endre navn", () => {
       const next = prompt("Nytt navn", p.name)?.trim().slice(0, 30);
       return next ? { name: next } : null;
-    });
-    if (p.id !== adminUid) action(p.active ? "Fjern tilgang" : "Gi tilgang", () => ({ active: !p.active }));
+    }, (data) => updateDoc(doc(db, "players", p.id), data));
+    if (p.id !== adminUid) {
+      action(p.active ? "Fjern tilgang" : "Gi tilgang", () => ({ active: !p.active }), async (data) => {
+        const link = await getDoc(doc(db, "private", p.id));
+        const batch = writeBatch(db);
+        batch.update(doc(db, "players", p.id), data);
+        batch.update(doc(db, "scores", link.data().scoreId), data); // teller bare med når man har tilgang
+        await batch.commit();
+      });
+    }
     return li;
   }));
 }
@@ -298,9 +325,13 @@ async function save(count) {
   const slow = setTimeout(
     () => say("Får ikke kontakt med databasen. La siden stå åpen til det står at tallet er lagret."), 5000);
   try {
-    await updateDoc(doc(db, "players", user.uid),
+    const total = sum(myLog) - (myLog.days[day] ?? 0) + (count ?? 0);
+    const batch = writeBatch(db);
+    batch.update(doc(db, "logs", user.uid),
       new FieldPath("days", String(day)), count ?? deleteField(),
       "lastDay", day);
+    if (myScoreId) batch.update(doc(db, "scores", myScoreId), { total });
+    await batch.commit();
     say(count === null ? `Fjernet føringen for ${date}.` : `Lagret ${plural(count, "pushup", "pushups")} ${date}.`);
   } catch (e) {
     console.error(e);
@@ -384,8 +415,48 @@ $("forgot").addEventListener("click", async () => {
   }
 });
 
-onSubmit($("setup-form"), ({ name }) =>
-  setDoc(doc(db, "players", user.uid), { name: name.trim(), active: true, days: {} }));
+onSubmit($("setup-form"), ({ name }) => {
+  const batch = writeBatch(db);
+  addPlayer(batch, user.uid, name.trim());
+  return batch.commit();
+});
+
+// ---------- Hvem som ser tallene mine ----------
+
+$("open-sharing").addEventListener("click", () => {
+  const form = $("sharing-form");
+  const mine = me();
+  form.who.value = mine.open ? "all" : "some";
+  const others = people.filter((p) => p.active && p.id !== user.uid)
+    .sort((a, b) => a.name.localeCompare(b.name, "nb"));
+  $("viewers").replaceChildren(...others.map((p) => {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.name = "viewer";
+    box.value = p.id;
+    box.checked = mine.viewers.includes(p.id);
+    label.append(box, p.name);
+    return label;
+  }));
+  $("no-viewers").hidden = others.length > 0;
+  $("viewers-box").hidden = mine.open;
+  status(form, "");
+  $("sharing").showModal();
+});
+$("sharing-form").addEventListener("change", () => {
+  $("viewers-box").hidden = $("sharing-form").who.value === "all";
+  status($("sharing-form"), "");
+});
+onSubmit($("sharing-form"), async () => {
+  const form = $("sharing-form");
+  const open = form.who.value === "all";
+  const viewers = [...form.querySelectorAll("[name=viewer]:checked")].map((box) => box.value);
+  await updateDoc(doc(db, "logs", user.uid), { open, viewers });
+  status(form, open ? "Lagret. Alle deltakere ser tallene dine." :
+    viewers.length ? `Lagret. ${plural(viewers.length, "deltaker", "deltakere")} ser tallene dine.` :
+    "Lagret. Bare du ser tallene dine.");
+});
 
 onSubmit($("password-form"), async ({ current, next }) => {
   await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(auth.currentUser.email, current));
@@ -419,6 +490,16 @@ function connectAuth(app) {
   return a;
 }
 
+// En deltaker består av fire dokumenter. Totalen ligger for seg selv under en tilfeldig ID,
+// slik at alle kan regne ut plassen sin uten å se hvem totalen tilhører.
+function addPlayer(batch, uid, name, days = {}, active = true) {
+  const score = doc(collection(db, "scores"));
+  batch.set(doc(db, "players", uid), { name, active });
+  batch.set(doc(db, "logs", uid), { days, open: true, viewers: [] });
+  batch.set(doc(db, "private", uid), { scoreId: score.id });
+  batch.set(score, { total: sum({ days }), active });
+}
+
 // Å opprette en konto logger inn som den nye brukeren. Det skjer i en egen
 // Firebase-instans, slik at administratoren forblir innlogget her.
 let helperAuth;
@@ -436,8 +517,10 @@ onSubmit($("add-form"), async (data) => {
   }
   const uid = created.user.uid;
   await signOut(helperAuth);
-  if (players.some((p) => p.id === uid)) return status($("add-form"), "Denne personen er allerede deltaker.", true);
-  await setDoc(doc(db, "players", uid), { name, active: true, days: {} });
+  if (people.some((p) => p.id === uid)) return status($("add-form"), "Denne personen er allerede deltaker.", true);
+  const batch = writeBatch(db);
+  addPlayer(batch, uid, name);
+  await batch.commit();
 
   $("invite-text").textContent =
     `Pushups 2027: ${location.origin}${location.pathname}\nE-post: ${email}\nPassord: ${password}`;
@@ -463,10 +546,15 @@ function start() {
   db = getFirestore(app);
 
   onAuthStateChanged(auth, (u) => {
-    stopListening?.();
-    stopListening = null;
+    stopListening();
     user = u;
-    players = [];
+    people = [];
+    myLog = null;
+    openLogs = {};
+    sharedLogs = {};
+    scores = [];
+    myScoreId = null;
+    scoreChecked = false;
     for (const d of document.querySelectorAll("dialog[open]")) d.close();
     for (const f of document.querySelectorAll("form")) { f.reset(); status(f, ""); }
     if (!u) return show("login");
@@ -478,21 +566,97 @@ function start() {
     month = dateOf(selected).getUTCMonth();
     draft = null;
     showTab("today");
-    stopListening = onSnapshot(collection(db, "players"), (snap) => {
-      players = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      if (!me()) {
-        // Et tomt svar fra mellomlageret betyr bare at vi ikke har nett ennå.
-        if (!snap.metadata.fromCache) show("setup");
-        return;
-      }
-      show("app");
-      render();
-    }, (e) => {
-      console.error(e);
-      block(e.code === "permission-denied"
-        ? "Kontoen din har ikke tilgang til telleren. Be den som styrer den om å legge deg til."
-        : errorText(e), true);
-    });
+    listenToPeople();
   });
+}
+
+function stopListening() {
+  for (const stop of listeners) stop();
+  listeners = [];
+}
+
+function listen(source, onData, options = {}) {
+  listeners.push(onSnapshot(source, options, onData, (e) => {
+    console.error(e);
+    stopListening();
+    for (const d of document.querySelectorAll("dialog[open]")) d.close();
+    block(e.code !== "permission-denied" ? errorText(e) :
+      user.uid === adminUid ? "Databasen sa nei. Publiser den nyeste firestore.rules i Firebase, og last siden på nytt." :
+      "Kontoen din har ikke tilgang til telleren. Be den som styrer den om å legge deg til.", true);
+  }));
+}
+
+function listenToPeople() {
+  let started = false;
+  listen(collection(db, "players"), (snap) => {
+    people = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const mine = snap.docs.find((d) => d.id === user.uid);
+    if (!mine) {
+      // Et tomt svar fra mellomlageret betyr bare at vi ikke har nett ennå.
+      if (!snap.metadata.fromCache) show("setup");
+      return;
+    }
+    // Reglene slipper meg først til tallene når deltakeren min er lagret i databasen.
+    if (!started && !mine.metadata.hasPendingWrites) {
+      started = true;
+      if (user.uid === adminUid) moveOldData();
+      listenToNumbers();
+    }
+    update();
+  }, { includeMetadataChanges: true });
+}
+
+function listenToNumbers() {
+  const logs = collection(db, "logs");
+  const byId = (snap) => Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
+  listen(doc(db, "logs", user.uid), (snap) => {
+    myLog = snap.exists() ? snap.data() : null;
+    if (!myLog && !snap.metadata.fromCache && user.uid !== adminUid) {
+      block("Telleren er oppdatert. Den som styrer den, må logge inn én gang før du kan bruke den.", true);
+    }
+    update();
+  });
+  listen(query(logs, where("open", "==", true)), (snap) => { openLogs = byId(snap); update(); });
+  listen(query(logs, where("viewers", "array-contains", user.uid)), (snap) => { sharedLogs = byId(snap); update(); });
+  listen(collection(db, "scores"), (snap) => {
+    scores = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    update();
+  });
+  listen(doc(db, "private", user.uid), (snap) => {
+    myScoreId = snap.data()?.scoreId ?? null;
+    update();
+  });
+}
+
+function update() {
+  if (!me()) return;
+  show("app");
+  render();
+  checkScore();
+}
+
+// Retter totalen én gang per innlogging, hvis den ikke stemmer med dagene.
+function checkScore() {
+  const mine = scores.find((x) => x.id === myScoreId);
+  if (scoreChecked || !mine) return;
+  scoreChecked = true;
+  const total = sum(myLog);
+  if (mine.total !== total) updateDoc(doc(db, "scores", myScoreId), { total }).catch(console.error);
+}
+
+// Før lå pushupsene sammen med navnet. Administratoren flytter dem første gang siden åpnes.
+async function moveOldData() {
+  const old = people.filter((p) => p.days);
+  try {
+    for (const p of old) {
+      const batch = writeBatch(db);
+      addPlayer(batch, p.id, p.name, p.days, p.active);
+      await batch.commit();
+    }
+  } catch (e) {
+    console.error(e);
+    stopListening();
+    block("Fikk ikke oppdatert databasen. Publiser den nyeste firestore.rules i Firebase, og last siden på nytt.", true);
+  }
 }
 start();

@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 
@@ -53,6 +53,7 @@
       <summary>Meny</summary>
       <div>
         <button id="open-admin" hidden>Deltakere</button>
+        <button id="open-sharing">Hvem ser pushupsene mine?</button>
         <button id="open-password">Bytt passord</button>
         <button id="logout">Logg ut</button>
       </div>
@@ -86,6 +87,7 @@
       <div class="head">
         <h2 id="board-title">Du har tatt</h2>
         <p id="total" class="big"></p>
+        <p id="my-place"></p>
         <p id="compare"></p>
       </div>
       <div class="card">
@@ -139,6 +141,24 @@
   </div>
 </dialog>
 
+<dialog id="sharing" aria-labelledby="sharing-title">
+  <div class="dialog-head"><h2 id="sharing-title">Hvem ser pushupsene mine?</h2><button class="link" data-close>Lukk</button></div>
+  <form id="sharing-form">
+    <div class="choices">
+      <label><input type="radio" name="who" value="all"> Alle deltakere</label>
+      <label><input type="radio" name="who" value="some"> Bare de jeg velger</label>
+    </div>
+    <fieldset id="viewers-box">
+      <legend>Disse ser tallene mine</legend>
+      <div id="viewers" class="choices"></div>
+      <p id="no-viewers">Ingen andre deltakere er lagt til ennå.</p>
+    </fieldset>
+    <p class="help">Alle ser navnet ditt i denne listen. Totalen din teller med når andre får plassen sin, men uten navn. Den som eier databasen, kan se alle tall.</p>
+    <button class="primary">Lagre</button>
+    <p class="status" role="status"></p>
+  </form>
+</dialog>
+
 <dialog id="password" aria-labelledby="password-title">
   <div class="dialog-head"><h2 id="password-title">Bytt passord</h2><button class="link" data-close>Lukk</button></div>
   <form id="password-form">
@@ -150,7 +170,7 @@
 </dialog>
 
 <!-- Øk v-tallet her og på style.css når filene endres. Ellers kan nettleseren blande gammel og ny versjon. -->
-<script type="module" src="app.js?v=2"></script>
+<script type="module" src="app.js?v=3"></script>
 <script>
   setTimeout(() => {
     document.getElementById("loading").textContent =

@@ -31,9 +31,20 @@ Første gang du logger inn, velger du navnet ditt. Deretter legger du til andre 
 ## Hvem kan gjøre hva
 
 - Bare du kan legge til deltakere, endre navn og fjerne tilgang.
-- Deltakere ser alles tall, men kan bare føre sine egne. Du kan heller ikke endre andres tall.
+- Hver deltaker fører bare sine egne tall, og velger under **Meny → Hvem ser pushupsene mine?** om alle eller bare utvalgte får se dem.
+- Alle deltakere ser navnene på de andre, og sin egen plass blant alle.
+- På nettsiden følger du de samme reglene som de andre. I Firebase-konsollen kan du likevel se og endre alt, siden du eier prosjektet.
 - Uten tilgang ser man bare innloggingssiden. Noen med teknisk innsikt kan lage seg en konto i Firebase, men den gir ikke tilgang før du har lagt inn personen.
 - Koden i repoet er synlig for alle hvis repoet er offentlig. Verdiene i `config.js` er ikke hemmelige. Ikke legg passord i repoet.
+
+## Hvor dataene ligger i Firestore
+
+- `players`: navn og tilgang.
+- `logs`: pushups per dag, og hvem som får se dem.
+- `scores`: totalen til hver deltaker, uten navn. Brukes til å regne ut plassen. En teknisk kyndig deltaker kan hente disse totalene, men ikke se hvem de tilhører.
+- `private`: hvilken total som hører til hvem.
+
+Når `firestore.rules` endres, må du lime den inn på nytt i Firebase og trykke **Publish**.
 
 ## Kjøre lokalt
 

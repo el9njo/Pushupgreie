@@ -2,9 +2,9 @@
 <html lang="nb">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#1746b0">
+<meta name="theme-color" content="#0f3288">
 <title>Pushups 2027</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%231746b0'/><path d='M2 14v-3h4V8h4V5h4v9z' fill='%23ffd23f'/></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -46,69 +46,78 @@
   </form>
 </main>
 
-<div id="app" hidden>
+<div id="app" data-tab="today" hidden>
   <header>
-    <div class="wrap bar">
-      <span class="brand">Pushups 2027</span>
-      <nav>
-        <button id="open-admin" class="link" hidden>Deltakere</button>
-        <button id="open-password" class="link">Bytt passord</button>
-        <button id="logout" class="link">Logg ut</button>
-      </nav>
-    </div>
+    <span class="brand">Pushups 2027</span>
+    <details id="menu">
+      <summary>Meny</summary>
+      <div>
+        <button id="open-admin" hidden>Deltakere</button>
+        <button id="open-password">Bytt passord</button>
+        <button id="logout">Logg ut</button>
+      </div>
+    </details>
   </header>
 
   <main>
-    <section class="mat">
-      <div class="wrap">
-        <div class="log">
-          <div>
-            <div class="stepper">
-              <button id="prev" aria-label="Forrige dag">‹</button>
-              <span id="date"></span>
-              <button id="next" aria-label="Neste dag">›</button>
-              <button id="to-today" class="link">Til i dag</button>
-            </div>
-            <h1 id="goal" aria-live="polite"></h1>
-          </div>
-          <form id="log-form">
-            <label for="count">Hvor mange tok du?</label>
-            <div class="row">
-              <input id="count" type="number" inputmode="numeric" min="0" max="10000" step="1">
-              <button class="primary">Lagre</button>
-            </div>
-            <button type="button" id="all" class="light"></button>
-            <p class="status" role="status"></p>
-          </form>
+    <section id="today" aria-label="Dagens pushups">
+      <div class="stage">
+        <div id="fill" aria-hidden="true"></div>
+        <div class="stepper">
+          <button id="prev" class="arrow" aria-label="Forrige dag">‹</button>
+          <span id="date"></span>
+          <button id="next" class="arrow" aria-label="Neste dag">›</button>
         </div>
+        <h1 aria-live="polite"><span id="goal"></span> <span id="goal-unit"></span></h1>
+        <button id="to-today" class="link">Gå til i dag</button>
+        <p id="progress"></p>
+      </div>
+      <form id="log-form" class="card">
+        <label for="count">Hvor mange tok du?</label>
+        <div class="row">
+          <input id="count" type="number" inputmode="numeric" min="0" max="10000" step="1" autocomplete="off">
+          <button id="save" class="primary">Tok alle</button>
+        </div>
+        <p class="status" role="status"></p>
+      </form>
+    </section>
 
-        <div class="chart-head">
-          <h2 id="chart-title"></h2>
-          <div class="toggle" role="group" aria-label="Periode i grafen">
-            <button data-view="month" aria-pressed="true">Måned</button>
-            <button data-view="year" aria-pressed="false">Hele året</button>
-          </div>
-        </div>
-        <svg id="chart" role="img" aria-label="Pushups per dag mot dagens mål"></svg>
-        <p class="legend"><span class="key done"></span>Dine pushups <span class="key target"></span>Dagens mål</p>
+    <section id="board" aria-labelledby="board-title">
+      <div class="head">
+        <h2 id="board-title">Du har tatt</h2>
+        <p id="total" class="big"></p>
+        <p id="compare"></p>
+      </div>
+      <div class="card">
+        <ol id="rows"></ol>
+        <p id="board-note" class="note"></p>
       </div>
     </section>
 
-    <div class="wrap below">
-      <section>
-        <h2>Din total</h2>
-        <p id="total"></p>
-        <p id="compare"></p>
-      </section>
-      <section>
-        <h2>Ledertavle</h2>
-        <table>
-          <thead><tr><th scope="col"><span class="sr">Plass</span></th><th scope="col">Navn</th><th scope="col">Dager i mål</th><th scope="col">Totalt</th></tr></thead>
-          <tbody id="board"></tbody>
-        </table>
-      </section>
-    </div>
+    <section id="year" aria-labelledby="month">
+      <div class="head month-head">
+        <h2 id="month" class="big" aria-live="polite"></h2>
+        <div>
+          <button id="prev-month" class="arrow" aria-label="Forrige måned">‹</button>
+          <button id="next-month" class="arrow" aria-label="Neste måned">›</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="week" aria-hidden="true"><span>ma</span><span>ti</span><span>on</span><span>to</span><span>fr</span><span>lø</span><span>sø</span></div>
+        <div id="days"></div>
+        <div class="stats">
+          <p><strong id="month-sum"></strong> <span id="month-sum-label"></span></p>
+          <p id="month-goals-box"><strong id="month-goals"></strong> <span>dager i mål</span></p>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <nav id="tabs" aria-label="Sider">
+    <button data-tab="today">I dag</button>
+    <button data-tab="board">Ledertavle</button>
+    <button data-tab="year">Året</button>
+  </nav>
 </div>
 
 <dialog id="admin" aria-labelledby="admin-title">

@@ -36,12 +36,12 @@ let auth, db, user;
 let players = [];
 let today = dayNow();
 let selected = clamp(today);
-let view = "month";
+let draft = null; // det som er skrevet i feltet, men ikke lagret
+let month = dateOf(selected).getUTCMonth(); // måneden kalenderen viser
 let stopListening = null;
 
 const me = () => players.find((p) => p.id === user?.uid);
 const sum = (p) => Object.values(p.days).reduce((a, b) => a + b, 0);
-const goalsMet = (p) => Object.entries(p.days).filter(([day, n]) => n >= Number(day)).length;
 
 function show(id) {
   for (const s of ["loading", "blocked", "login", "setup", "app"]) $(s).hidden = s !== id;
@@ -96,107 +96,146 @@ function render() {
   const mine = me();
   if (!mine) return;
   today = dayNow();
+  renderToday(mine);
+  renderBoard(mine);
+  renderMonth(mine);
+  if ($("admin").open) renderPeople();
+}
+
+function renderToday(mine) {
   const locked = selected > today;
-  const isToday = selected === today;
-  const date = fmt(selected, { day: "numeric", month: "long" });
+  const count = mine.days[selected];
+  const left = selected - (count ?? 0);
 
   $("date").textContent = fmt(selected, { weekday: "long", day: "numeric", month: "long" });
-  $("goal").textContent = plural(selected, "pushup", "pushups") + (isToday ? " i dag" : "");
+  $("goal").textContent = selected;
+  $("goal-unit").textContent = (selected === 1 ? "pushup" : "pushups") + (selected === today ? " i dag" : "");
   $("prev").disabled = selected <= 1;
   $("next").disabled = selected >= clamp(today);
   $("to-today").hidden = selected === clamp(today);
 
-  const count = mine.days[selected];
-  // Ikke overskriv det brukeren holder på å skrive når andre oppdaterer sine tall.
-  if (document.activeElement !== $("count")) $("count").value = count ?? "";
-  $("count").disabled = locked;
-  $("log-form").querySelector(".primary").disabled = locked;
-  $("all").textContent = selected === 1 ? "Jeg tok den" : `Jeg tok alle ${selected}`;
-  $("all").hidden = locked || count >= selected;
-  if (locked) status($("log-form"), `Du kan føre pushups fra ${date}.`);
+  $("fill").style.setProperty("--done", Math.min(1, (count ?? 0) / selected));
+  $("progress").textContent =
+    locked ? "Utfordringen starter 1. januar" :
+    count === undefined ? "Ikke ført ennå" :
+    left > 0 ? `${nf.format(count)} tatt, ${left} igjen` :
+    left === 0 ? "Målet er nådd" : `${nf.format(count)} tatt, ${nf.format(-left)} over målet`;
 
-  const total = sum(mine);
-  $("total").textContent = nf.format(total);
-  if (today < 1) {
-    $("compare").textContent = `Utfordringen starter 1. januar. Hele året blir ${nf.format(goalSum(DAYS))} pushups.`;
-  } else {
-    const goal = goalSum(clamp(today));
-    const diff = total - goal;
-    $("compare").textContent = `Målet til og med ${fmt(clamp(today), { day: "numeric", month: "long" })} er ${nf.format(goal)}. ` +
-      (diff === 0 ? "Du er akkurat i rute." : `Du ligger ${nf.format(Math.abs(diff))} ${diff > 0 ? "foran" : "bak"}.`);
-  }
-
-  renderBoard();
-  renderChart(mine);
-  if ($("admin").open) renderPeople();
+  const input = $("count");
+  const shown = draft ?? String(count ?? "");
+  if (input.value !== shown && !input.validity.badInput) input.value = shown;
+  input.disabled = locked;
+  renderSave(count, locked);
 }
 
-function renderBoard() {
+// Knappen fører hele dagsmålet, til noen skriver et eget tall. Da lagrer den tallet.
+function renderSave(count, locked) {
+  const typing = draft !== null;
+  const takeAll = !typing && !(count >= selected);
+  $("save").textContent = takeAll ? (selected === 1 ? "Tok den" : "Tok alle") : "Lagre";
+  $("save").disabled = locked || (!typing && !takeAll);
+}
+
+function renderBoard(mine) {
+  const total = sum(mine);
+  const goal = today < 1 ? 0 : goalSum(clamp(today));
   const rows = players.filter((p) => p.active)
     .map((p) => ({ ...p, total: sum(p) }))
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "nb"));
-  $("board").replaceChildren(...rows.map((p) => {
-    const tr = document.createElement("tr");
-    if (p.id === user.uid) tr.className = "me";
-    const place = rows.findIndex((r) => r.total === p.total) + 1; // likt antall gir delt plass
-    for (const text of [place, p.name, goalsMet(p), nf.format(p.total)]) {
-      tr.insertCell().textContent = text;
-    }
-    return tr;
+
+  $("total").textContent = nf.format(total);
+  const ahead = rows.filter((p) => p.total > total).at(-1);
+  const behind = rows.find((p) => p.total < total);
+  const equal = rows.find((p) => p.total === total && p.id !== user.uid);
+  const parts = [
+    ahead && `${nf.format(ahead.total - total)} bak ${ahead.name}`,
+    equal && `likt med ${equal.name}`,
+    behind && `${nf.format(total - behind.total)} foran ${behind.name}`,
+  ].filter(Boolean).join(", ");
+  const diff = total - goal;
+  $("compare").textContent =
+    today < 1 ? "Første pushup er 1. januar" :
+    parts ? parts[0].toUpperCase() + parts.slice(1) :
+    diff === 0 ? "Akkurat i rute" : `${nf.format(Math.abs(diff))} ${diff > 0 ? "foran" : "bak"} målet`;
+
+  $("rows").replaceChildren(...rows.map((p) => {
+    const li = document.createElement("li");
+    if (p.id === user.uid) li.className = "me";
+    const cell = (cls, text) => {
+      const span = document.createElement("span");
+      span.className = cls;
+      span.textContent = text;
+      li.append(span);
+      return span;
+    };
+    cell("place", rows.findIndex((r) => r.total === p.total) + 1); // likt antall gir delt plass
+    cell("name", p.name);
+    cell("sum", nf.format(p.total));
+    const bar = document.createElement("i");
+    bar.style.width = `${goal ? Math.min(100, (p.total / goal) * 100) : 0}%`;
+    cell("bar", "").append(bar);
+    return li;
   }));
+  $("board-note").textContent = goal
+    ? `Full strek er målet til og med ${fmt(clamp(today), { day: "numeric", month: "long" })}, ${nf.format(goal)}.`
+    : `Hele året blir ${nf.format(goalSum(DAYS))} pushups.`;
 }
 
-function chartRange() {
-  if (view === "year") return [1, DAYS];
-  const month = dateOf(selected).getUTCMonth();
+function renderMonth(mine) {
   const first = (Date.UTC(YEAR, month, 1) - JAN1) / DAY_MS + 1;
-  return [first, (Date.UTC(YEAR, month + 1, 1) - JAN1) / DAY_MS];
+  const last = (Date.UTC(YEAR, month + 1, 1) - JAN1) / DAY_MS;
+  const name = fmt(first, { month: "long" });
+  $("month").textContent = name[0].toUpperCase() + name.slice(1);
+  $("prev-month").disabled = month === 0;
+  $("next-month").disabled = month === 11;
+
+  let taken = 0, met = 0, passed = 0;
+  const cells = [];
+  for (let day = first; day <= last; day++) {
+    const count = mine.days[day];
+    const done = Math.min(1, (count ?? 0) / day);
+    taken += count ?? 0;
+    if (done === 1) met++;
+    // Dagen i dag teller først med når målet er nådd.
+    if (day < today || (day === today && done === 1)) passed++;
+
+    const b = document.createElement("button");
+    const number = String(day - first + 1);
+    b.dataset.day = day;
+    b.textContent = number;
+    b.disabled = day > today;
+    b.classList.toggle("past", day < today);
+    b.classList.toggle("now", day === today);
+    b.classList.toggle("selected", day === selected);
+    b.setAttribute("aria-label", `${number}. ${name}: ${day > today ? `målet er ${day}` : `${count ?? 0} av ${day}`}`);
+    if (day === first) b.style.gridColumnStart = ((dateOf(first).getUTCDay() + 6) % 7) + 1;
+    if (done > 0) {
+      // Et fylt lag med samme tall i hvitt, klippet til hvor mye av målet som er tatt.
+      const layer = document.createElement("span");
+      layer.textContent = number;
+      layer.style.clipPath = `inset(${(1 - done) * 100}% 0 0 0)`;
+      b.append(layer);
+    }
+    cells.push(b);
+  }
+  const focused = document.activeElement?.dataset?.day;
+  $("days").replaceChildren(...cells);
+  if (focused) $("days").querySelector(`[data-day="${focused}"]`)?.focus({ preventScroll: true });
+
+  const upcoming = first > today;
+  $("month-sum").textContent = nf.format(upcoming ? goalSum(last) - goalSum(first - 1) : taken);
+  $("month-sum-label").textContent = upcoming ? `er målet i ${name}` : `pushups i ${name}`;
+  $("month-goals").textContent = `${met} av ${passed}`;
+  $("month-goals-box").hidden = upcoming;
 }
 
-function renderChart(mine) {
-  const svg = $("chart");
-  const width = svg.clientWidth, height = svg.clientHeight;
-  if (!width) return;
-  const [first, last] = chartRange();
-  const n = last - first + 1;
-  const step = width / n;
-  const floor = height - 24;
-  let max = last;
-  for (let d = first; d <= last; d++) max = Math.max(max, mine.days[d] ?? 0);
-  const y = (v) => floor - (v / max) * (floor - 6);
-  const gap = view === "month" ? 2 : 0;
-
-  const add = (tag, attrs, text) => {
-    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-    if (text !== undefined) el.textContent = text;
-    svg.append(el);
-  };
-  svg.replaceChildren();
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-
-  const selectedWidth = Math.max(step, 3);
-  add("rect", { class: "selected", x: (selected - first + .5) * step - selectedWidth / 2, y: 0, width: selectedWidth, height: floor });
-  let line = `M0 ${y(first)}`;
-  for (let d = first; d <= last; d++) {
-    const x = (d - first) * step;
-    const count = mine.days[d];
-    if (count) add("rect", { class: "done", x: x + gap / 2, y: y(count), width: step - gap, height: floor - y(count) });
-    line += `V${y(d)}H${x + step}`;
+function showTab(tab) {
+  $("app").dataset.tab = tab;
+  for (const b of $("tabs").children) {
+    if (b.dataset.tab === tab) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
   }
-  add("path", { class: "target", d: line });
-
-  if (view === "month") {
-    for (let i = 1; i <= n; i += i === 1 ? 4 : 5) add("text", { x: (i - .5) * step, y: height - 5 }, i);
-  } else {
-    for (let m = 0; m < 12; m++) {
-      const mid = (Date.UTC(YEAR, m, 15) - JAN1) / DAY_MS;
-      const name = fmt(mid + 1, { month: "long" });
-      add("text", { x: mid * step, y: height - 5 }, width < 480 ? name[0].toUpperCase() : name.slice(0, 3));
-    }
-  }
-  const month = fmt(selected, { month: "long" });
-  $("chart-title").textContent = view === "year" ? "Hele 2027" : month[0].toUpperCase() + month.slice(1);
+  scrollTo(0, 0);
 }
 
 function renderPeople() {
@@ -237,9 +276,15 @@ function renderPeople() {
 
 function select(day) {
   selected = clamp(Math.min(day, Math.max(today, 1)));
-  $("count").blur();
+  month = dateOf(selected).getUTCMonth();
+  resetDraft();
   status($("log-form"), "");
   render();
+}
+
+function resetDraft() {
+  draft = null;
+  $("count").value = "";
 }
 
 async function save(count) {
@@ -248,6 +293,7 @@ async function save(count) {
   const date = fmt(day, { day: "numeric", month: "long" });
   const say = (text, isError) => { if (selected === day) status(form, text, isError); };
   $("count").blur();
+  resetDraft();
   say("Lagrer …");
   const slow = setTimeout(
     () => say("Får ikke kontakt med databasen. La siden stå åpen til det står at tallet er lagret."), 5000);
@@ -259,38 +305,58 @@ async function save(count) {
   } catch (e) {
     console.error(e);
     say(errorText(e), true);
+    // Behold tallet i feltet, så det er lett å prøve igjen.
+    if (selected === day && draft === null && count !== null) {
+      draft = String(count);
+      render();
+    }
   } finally {
     clearTimeout(slow);
   }
 }
 
+$("count").addEventListener("input", () => {
+  const count = me().days[selected];
+  const { value, validity } = $("count");
+  draft = value === String(count ?? "") && !validity.badInput ? null : value;
+  status($("log-form"), "");
+  renderSave(count, selected > today);
+});
+// Enter skal lagre et tall som er skrevet, men aldri føre hele dagsmålet ved et uhell.
+$("count").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && draft === null) event.preventDefault();
+});
 $("log-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if (selected > dayNow()) return;
-  const raw = $("count").value;
-  save(raw === "" ? null : Number(raw));
-});
-$("all").addEventListener("click", () => {
-  $("count").value = selected;
-  save(selected);
+  if (draft === null) save(selected);
+  else save(draft === "" ? null : Number(draft));
 });
 $("prev").addEventListener("click", () => select(selected - 1));
 $("next").addEventListener("click", () => select(selected + 1));
 $("to-today").addEventListener("click", () => select(today));
-$("chart").addEventListener("click", (event) => {
-  const box = $("chart").getBoundingClientRect();
-  const [first, last] = chartRange();
-  const day = first + Math.floor(((event.clientX - box.left) / box.width) * (last - first + 1));
-  if (day <= today) select(Math.min(day, last));
+
+for (const b of $("tabs").children) b.addEventListener("click", () => showTab(b.dataset.tab));
+$("days").addEventListener("click", (event) => {
+  const b = event.target.closest("button");
+  if (!b) return;
+  select(Number(b.dataset.day));
+  showTab("today");
 });
-for (const button of document.querySelectorAll("[data-view]")) {
-  button.addEventListener("click", () => {
-    view = button.dataset.view;
-    for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", b === button);
-    render();
+for (const [id, step] of [["prev-month", -1], ["next-month", 1]]) {
+  $(id).addEventListener("click", () => {
+    month += step;
+    renderMonth(me());
   });
 }
-new ResizeObserver(() => me() && renderChart(me())).observe($("chart"));
+
+// Menyen lukkes når man velger noe eller trykker utenfor.
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#menu summary")) $("menu").open = false;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") $("menu").open = false;
+});
 
 // Bytter til ny dag hvis siden står åpen over midnatt.
 function checkDate() {
@@ -409,6 +475,9 @@ function start() {
     $("open-admin").hidden = u.uid !== adminUid;
     today = dayNow();
     selected = clamp(today);
+    month = dateOf(selected).getUTCMonth();
+    draft = null;
+    showTab("today");
     stopListening = onSnapshot(collection(db, "players"), (snap) => {
       players = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       if (!me()) {

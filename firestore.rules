@@ -1,0 +1,55 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Bytt ut med din egen UID (samme som adminUid i config.js).
+    function isAdmin() {
+      return request.auth != null && request.auth.uid == 'LIM_INN_DIN_UID';
+    }
+
+    // En konto alene gir ikke tilgang. Administratoren må ha lagt inn personen.
+    function isPlayer() {
+      return request.auth != null
+        && get(/databases/$(database)/documents/players/$(request.auth.uid)).data.active == true;
+    }
+
+    function validName(name) {
+      return name is string && name.size() > 0 && name.size() <= 30;
+    }
+
+    // Én dag endres om gangen: et helt tall fra 0 til 10000, og ikke frem i tid.
+    // Dag 1 er 1. januar 2027. To timers slakk dekker norsk tid, som ligger foran UTC.
+    function validLog(before, after) {
+      let day = after.lastDay;
+      let count = after.days.get(string(day), 0);
+      return after.diff(before).affectedKeys().hasOnly(['days', 'lastDay'])
+        && day is int && day >= 1 && day <= 365
+        && after.days.diff(before.days).affectedKeys().hasOnly([string(day)])
+        && count is int && count >= 0 && count <= 10000
+        && timestamp.date(2027, 1, 1) + duration.value(day - 1, 'd')
+           <= request.time + duration.value(2, 'h');
+    }
+
+    match /players/{uid} {
+      allow read: if isAdmin() || isPlayer();
+
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'active', 'days'])
+        && validName(request.resource.data.name)
+        && request.resource.data.active == true
+        && request.resource.data.days.size() == 0;
+
+      // Administratoren styrer navn og tilgang, men kan ikke endre andres tall.
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'active'])
+        && validName(request.resource.data.name)
+        && request.resource.data.active is bool;
+
+      // Hver deltaker fører bare sine egne pushups.
+      allow update: if request.auth != null && request.auth.uid == uid
+        && resource.data.active == true
+        && validLog(resource.data, request.resource.data);
+    }
+  }
+}

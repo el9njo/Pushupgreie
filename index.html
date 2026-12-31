@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#1746b0">
+<title>Pushups 2027</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%231746b0'/><path d='M2 14v-3h4V8h4V5h4v9z' fill='%23ffd23f'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<p id="loading" class="center">Laster …</p>
+
+<!-- Melding når noe hindrer appen i å vises -->
+<main id="blocked" class="center" hidden>
+  <h1>Pushups 2027</h1>
+  <p id="blocked-text"></p>
+  <button id="blocked-logout" class="light" hidden>Logg ut</button>
+</main>
+
+<main id="login" class="center" hidden>
+  <h1>Pushups 2027</h1>
+  <p>Én mer for hver dag. 1 den 1. januar, 365 på nyttårsaften.</p>
+  <form id="login-form">
+    <label>E-post <input name="email" type="email" autocomplete="username" required></label>
+    <label>Passord <input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary">Logg inn</button>
+    <button type="button" id="forgot" class="link">Glemt passordet?</button>
+    <p class="status" role="status"></p>
+  </form>
+</main>
+
+<!-- Vises bare første gang administratoren logger inn -->
+<main id="setup" class="center" hidden>
+  <h1>Hva heter du?</h1>
+  <p>Navnet vises på ledertavlen.</p>
+  <form id="setup-form">
+    <label>Navn <input name="name" maxlength="30" autocomplete="given-name" required></label>
+    <button class="primary">Start telleren</button>
+    <p class="status" role="status"></p>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <div class="wrap bar">
+      <span class="brand">Pushups 2027</span>
+      <nav>
+        <button id="open-admin" class="link" hidden>Deltakere</button>
+        <button id="open-password" class="link">Bytt passord</button>
+        <button id="logout" class="link">Logg ut</button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="mat">
+      <div class="wrap">
+        <div class="log">
+          <div>
+            <div class="stepper">
+              <button id="prev" aria-label="Forrige dag">‹</button>
+              <span id="date"></span>
+              <button id="next" aria-label="Neste dag">›</button>
+              <button id="to-today" class="link">Til i dag</button>
+            </div>
+            <h1 id="goal" aria-live="polite"></h1>
+          </div>
+          <form id="log-form">
+            <label for="count">Hvor mange tok du?</label>
+            <div class="row">
+              <input id="count" type="number" inputmode="numeric" min="0" max="10000" step="1">
+              <button class="primary">Lagre</button>
+            </div>
+            <button type="button" id="all" class="light"></button>
+            <p class="status" role="status"></p>
+          </form>
+        </div>
+
+        <div class="chart-head">
+          <h2 id="chart-title"></h2>
+          <div class="toggle" role="group" aria-label="Periode i grafen">
+            <button data-view="month" aria-pressed="true">Måned</button>
+            <button data-view="year" aria-pressed="false">Hele året</button>
+          </div>
+        </div>
+        <svg id="chart" role="img" aria-label="Pushups per dag mot dagens mål"></svg>
+        <p class="legend"><span class="key done"></span>Dine pushups <span class="key target"></span>Dagens mål</p>
+      </div>
+    </section>
+
+    <div class="wrap below">
+      <section>
+        <h2>Din total</h2>
+        <p id="total"></p>
+        <p id="compare"></p>
+      </section>
+      <section>
+        <h2>Ledertavle</h2>
+        <table>
+          <thead><tr><th scope="col"><span class="sr">Plass</span></th><th scope="col">Navn</th><th scope="col">Dager i mål</th><th scope="col">Totalt</th></tr></thead>
+          <tbody id="board"></tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+</div>
+
+<dialog id="admin" aria-labelledby="admin-title">
+  <div class="dialog-head"><h2 id="admin-title">Deltakere</h2><button class="link" data-close>Lukk</button></div>
+  <ul id="people"></ul>
+  <p id="people-status" class="status" role="status"></p>
+  <h3>Legg til deltaker</h3>
+  <form id="add-form">
+    <label>Navn <input name="name" maxlength="30" autocomplete="off" required></label>
+    <label>E-post <input name="email" type="email" autocomplete="off" required></label>
+    <label>Startpassord <input name="password" minlength="8" autocomplete="off" required></label>
+    <button class="primary">Legg til</button>
+    <p class="status" role="status"></p>
+  </form>
+  <div id="invite" hidden>
+    <p>Send dette til deltakeren:</p>
+    <pre id="invite-text"></pre>
+    <button id="copy" class="secondary">Kopier</button>
+  </div>
+</dialog>
+
+<dialog id="password" aria-labelledby="password-title">
+  <div class="dialog-head"><h2 id="password-title">Bytt passord</h2><button class="link" data-close>Lukk</button></div>
+  <form id="password-form">
+    <label>Nåværende passord <input name="current" type="password" autocomplete="current-password" required></label>
+    <label>Nytt passord <input name="next" type="password" minlength="8" autocomplete="new-password" required></label>
+    <button class="primary">Bytt passord</button>
+    <p class="status" role="status"></p>
+  </form>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

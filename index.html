@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 
@@ -149,6 +149,13 @@
   </form>
 </dialog>
 
-<script type="module" src="app.js"></script>
+<!-- Øk v-tallet her og på style.css når filene endres. Ellers kan nettleseren blande gammel og ny versjon. -->
+<script type="module" src="app.js?v=2"></script>
+<script>
+  setTimeout(() => {
+    document.getElementById("loading").textContent =
+      "Dette tar lengre tid enn vanlig. Sjekk nettet og last siden på nytt.";
+  }, 10000);
+</script>
 </body>
 </html>

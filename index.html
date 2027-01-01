@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 
@@ -42,15 +42,17 @@
 
 <!-- Vises når noen åpner en invitasjonslenke -->
 <main id="join" class="center" hidden>
-  <h1>Bli med på Pushups 2027</h1>
-  <p>Én mer for hver dag. 1 den 1. januar, 365 på nyttårsaften.</p>
+  <h1 id="join-title"></h1>
+  <p id="join-intro"></p>
   <form id="join-form">
-    <label>Navn på ledertavlen <input name="name" maxlength="30" autocomplete="nickname" required></label>
+    <fieldset id="join-name">
+      <label>Navn på ledertavlen <input name="name" maxlength="30" autocomplete="nickname" required></label>
+    </fieldset>
     <fieldset id="join-account">
       <label>E-post <input name="email" type="email" autocomplete="username" required></label>
       <label>Velg et passord, minst 8 tegn <input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
     </fieldset>
-    <p>De andre deltakerne ser navnet og pushupsene dine. Hvem som ser tallene, kan du endre etterpå. <a href="personvern.html" target="_blank">Les hva som lagres</a></p>
+    <p><span id="join-sharing"></span> <a href="personvern.html" target="_blank">Les hva som lagres</a></p>
     <button class="primary">Bli med</button>
     <button type="button" id="join-login" class="link">Jeg har allerede bruker</button>
     <p class="status" role="status"></p>
@@ -116,8 +118,10 @@
         <p id="compare"></p>
       </div>
       <div class="card">
+        <div id="boards" role="group" aria-label="Velg ledertavle"></div>
         <ol id="rows"></ol>
         <p id="board-note" class="note"></p>
+        <button id="open-league" class="secondary" hidden>Inviter og medlemmer</button>
       </div>
     </section>
 
@@ -149,7 +153,7 @@
 
 <dialog id="admin" aria-labelledby="admin-title">
   <div class="dialog-head"><h2 id="admin-title">Deltakere</h2><button class="link" data-close>Lukk</button></div>
-  <ul id="people"></ul>
+  <ul id="people" class="people"></ul>
   <p id="people-status" class="status" role="status"></p>
   <h3>Inviter med lenke</h3>
   <p id="invite-info"></p>
@@ -160,6 +164,10 @@
     <button id="stop-invite" class="link" hidden>Stopp lenken</button>
   </div>
   <p id="invite-status" class="status" role="status"></p>
+  <h3>Ligaer</h3>
+  <div class="choices">
+    <label><input id="league-join" type="checkbox"> Ligalenker kan slippe inn nye brukere</label>
+  </div>
 </dialog>
 
 <dialog id="sharing" aria-labelledby="sharing-title">
@@ -167,6 +175,7 @@
   <form id="sharing-form">
     <div class="choices">
       <label><input type="radio" name="who" value="all"> Alle deltakere</label>
+      <label><input type="radio" name="who" value="leagues"> Bare ligaene mine</label>
       <label><input type="radio" name="who" value="some"> Bare de jeg velger</label>
     </div>
     <fieldset id="viewers-box">
@@ -174,10 +183,39 @@
       <div id="viewers" class="choices"></div>
       <p id="no-viewers">Ingen andre deltakere er lagt til ennå.</p>
     </fieldset>
-    <p class="help">Alle ser navnet ditt i denne listen. Totalen din teller med når andre får plassen sin, men uten navn. Den som eier databasen, kan se alle tall.</p>
+    <p class="help"><span id="sharing-help"></span> Totalen din teller uansett med når andre får plassen sin, men uten navn. Den som eier databasen, kan se alt.</p>
     <button class="primary">Lagre</button>
     <p class="status" role="status"></p>
   </form>
+</dialog>
+
+<dialog id="new-league" aria-labelledby="new-league-title">
+  <div class="dialog-head"><h2 id="new-league-title">Ny liga</h2><button class="link" data-close>Lukk</button></div>
+  <form id="new-league-form">
+    <p>En liga har sin egen ledertavle for opptil 15 personer. Medlemmene ser navnet og totalen til hverandre.</p>
+    <label>Navn på ligaen <input name="name" maxlength="30" autocomplete="off" required></label>
+    <button class="primary">Lag liga</button>
+    <p class="status" role="status"></p>
+  </form>
+</dialog>
+
+<dialog id="league" aria-labelledby="league-title">
+  <div class="dialog-head"><h2 id="league-title"></h2><button class="link" data-close>Lukk</button></div>
+  <p id="league-info"></p>
+  <pre id="league-link" hidden></pre>
+  <div class="buttons">
+    <button id="league-copy" class="primary" hidden>Kopier lenken</button>
+    <button id="league-new-link" class="secondary"></button>
+    <button id="league-stop-link" class="link">Stopp lenken</button>
+  </div>
+  <h3 id="league-count"></h3>
+  <ul id="league-members" class="people"></ul>
+  <div class="buttons">
+    <button id="league-rename" class="link">Endre navn på ligaen</button>
+    <button id="league-leave" class="link">Meld meg ut</button>
+    <button id="league-delete" class="link">Slett ligaen</button>
+  </div>
+  <p id="league-status" class="status" role="status"></p>
 </dialog>
 
 <dialog id="name" aria-labelledby="name-title">
@@ -210,7 +248,7 @@
   </form>
 </dialog>
 
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=6"></script>
 <script>
   setTimeout(() => {
     document.getElementById("loading").textContent =

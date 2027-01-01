@@ -31,6 +31,8 @@ Første gang du logger inn, velger du navnet ditt. Deretter lager du en invitasj
 ## Hvem kan gjøre hva
 
 - Nye deltakere lager sin egen bruker gjennom en invitasjonslenke. Bare du kan lage og stoppe lenken, og den varer i 7 dager.
+- Alle kan lage ligaer med opptil 15 medlemmer. Den som styrer ligaen, lager og stopper lenken til den.
+- Ligalenker kan også slippe inn nye brukere. Det kan du slå av under **Deltakere**.
 - Bare du kan fjerne tilgang eller slette andre. Sletter du noen under **Deltakere**, blir selve innloggingen liggende i Firebase under **Authentication → Users**.
 - Hver deltaker kan slette sin egen konto og alt som er lagret om seg.
 - Hver deltaker kan endre sitt eget navn under **Meny → Endre navn**. Du kan endre alles.
@@ -46,7 +48,9 @@ Første gang du logger inn, velger du navnet ditt. Deretter lager du en invitasj
 - `logs`: pushups per dag, og hvem som får se dem.
 - `scores`: totalen til hver deltaker, uten navn. Brukes til å regne ut plassen. En teknisk kyndig deltaker kan hente disse totalene, men ikke se hvem de tilhører.
 - `private`: hvilken total som hører til hvem, og når personen ble med.
-- `invites`: invitasjonslenken som gjelder nå.
+- `invites`: invitasjonslenkene som gjelder nå, også til ligaene.
+- `leagues`: navn, medlemmer og lenke for hver liga. Under `members` ligger navnet og totalen til hvert medlem.
+- `settings`: om ligalenker slipper inn nye brukere.
 
 Når `firestore.rules` endres, må du lime den inn på nytt i Firebase og trykke **Publish**.
 

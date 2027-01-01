@@ -18,6 +18,10 @@ service cloud.firestore {
       return name is string && name.size() > 0 && name.size() <= 30;
     }
 
+    function validMember(data) {
+      return validName(data.name) && data.total is int && data.total >= 0;
+    }
+
     // Én dag endres om gangen: et helt tall fra 0 til 10000, og ikke frem i tid.
     // Dag 1 er 1. januar 2027. To timers slakk dekker norsk tid, som ligger foran UTC.
     function validLog(before, after) {
@@ -47,42 +51,83 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/invites/$(code)).data.expires > request.time;
     }
 
-    // Ny deltaker: alle fire dokumentene lages samtidig, med gyldig kode i private.
+    // Lenker til en liga slipper bare inn nye brukere når administratoren tillater det.
+    function inviteAllowsNew(code) {
+      return !('league' in get(/databases/$(database)/documents/invites/$(code)).data)
+        || !exists(/databases/$(database)/documents/settings/app)
+        || get(/databases/$(database)/documents/settings/app).data.leagueJoin == true;
+    }
+
+    // Ny deltaker: alle fire dokumentene lages samtidig. Koden sjekkes i private,
+    // og de tre andre krever at private blir laget i samme omgang.
     function isJoining(uid) {
       return isMe(uid)
-        && !exists(/databases/$(database)/documents/players/$(uid))
         && !exists(/databases/$(database)/documents/private/$(uid))
-        && validInvite(getAfter(/databases/$(database)/documents/private/$(uid)).data.invite);
+        && existsAfter(/databases/$(database)/documents/private/$(uid));
+    }
+
+    function league(id) {
+      return get(/databases/$(database)/documents/leagues/$(id)).data;
+    }
+
+    function leagueAfter(id) {
+      return getAfter(/databases/$(database)/documents/leagues/$(id)).data;
+    }
+
+    function validExpiry(expires) {
+      return expires is timestamp && expires <= request.time + duration.value(8, 'd');
     }
 
     // Invitasjonslenker. Man må kjenne koden for å slå opp en lenke.
     match /invites/{code} {
       allow get: if true;
-      allow list, delete: if isAdmin();
+      allow list: if isAdmin();
       allow create: if isAdmin()
         && request.resource.data.keys().hasOnly(['expires'])
-        && request.resource.data.expires is timestamp
-        && request.resource.data.expires <= request.time + duration.value(8, 'd');
+        && validExpiry(request.resource.data.expires);
+      // Den som styrer en liga, lager lenken til den.
+      allow create: if isPlayer()
+        && request.resource.data.keys().hasOnly(['expires', 'league', 'leagueName'])
+        && validExpiry(request.resource.data.expires)
+        && leagueAfter(request.resource.data.league).owner == request.auth.uid
+        && leagueAfter(request.resource.data.league).invite == code
+        && leagueAfter(request.resource.data.league).name == request.resource.data.leagueName;
+      allow update: if isPlayer()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leagueName'])
+        && validName(request.resource.data.leagueName)
+        && league(resource.data.league).owner == request.auth.uid;
+      allow delete: if isAdmin() || (request.auth != null
+        && 'league' in resource.data
+        && league(resource.data.league).owner == request.auth.uid);
     }
 
-    // Navn og tilgang. Alle deltakere ser navnene.
+    // Innstillinger som bare administratoren endrer.
+    match /settings/app {
+      allow read: if isAdmin();
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasOnly(['leagueJoin'])
+        && request.resource.data.leagueJoin is bool;
+    }
+
+    // Navn og tilgang. De som bare vises i ligaene sine, har listed == false.
     match /players/{uid} {
-      allow get: if isMe(uid) || isAdmin() || isPlayer();
-      allow list: if isAdmin() || isPlayer();
+      allow read: if isMe(uid) || isAdmin() || (isPlayer() && resource.data.listed == true);
       allow create: if isJoining(uid)
-        && request.resource.data.keys().hasOnly(['name', 'active'])
+        && request.resource.data.keys().hasOnly(['name', 'active', 'listed'])
         && validName(request.resource.data.name)
+        && request.resource.data.listed is bool
         && request.resource.data.active == true;
       allow delete: if isMe(uid) || isAdmin();
       // Bare administratoren fjerner tilgang og endrer andres navn.
       allow create, update: if isAdmin()
-        && request.resource.data.keys().hasOnly(['name', 'active'])
+        && request.resource.data.keys().hasOnly(['name', 'active', 'listed'])
         && validName(request.resource.data.name)
         && request.resource.data.active is bool;
-      // Hver deltaker kan endre sitt eget navn, men ikke sin egen tilgang.
+      // Hver deltaker kan endre navnet sitt og hvem som ser det, men ikke sin egen tilgang.
       allow update: if isPlayer() && request.auth.uid == uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
-        && validName(request.resource.data.name);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'listed'])
+        && validName(request.resource.data.name)
+        && request.resource.data.listed is bool;
     }
 
     // Pushups per dag. Eieren velger om alle eller bare utvalgte får lese dem.
@@ -139,12 +184,87 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['scoreId'])
         && request.resource.data.scoreId is string;
       // Totalen må være ny, ellers kunne man ha koblet seg til en annens total.
-      allow create: if isJoining(uid)
-        && request.resource.data.keys().hasOnly(['scoreId', 'invite', 'joined'])
+      allow create: if isMe(uid)
+        && !exists(/databases/$(database)/documents/players/$(uid))
+        && validInvite(request.resource.data.invite)
+        && inviteAllowsNew(request.resource.data.invite)
+        && request.resource.data.keys().hasOnly(['scoreId', 'invite', 'joined', 'via'])
+        && request.resource.data.get('via', '')
+           == get(/databases/$(database)/documents/invites/$(request.resource.data.invite)).data.get('leagueName', '')
         && request.resource.data.scoreId is string
         && !exists(/databases/$(database)/documents/scores/$(request.resource.data.scoreId))
         && request.resource.data.joined == request.time;
       allow delete: if isMe(uid) || isAdmin();
+    }
+
+    // Ligaer. Bare medlemmene ser dem, og medlemslisten kan aldri bli lengre enn 15.
+    match /leagues/{id} {
+      allow read: if isAdmin() || (isPlayer() && request.auth.uid in resource.data.members);
+
+      allow create: if isPlayer()
+        && request.resource.data.keys().hasOnly(['name', 'owner', 'members', 'invite', 'expires'])
+        && validName(request.resource.data.name)
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.members == [request.auth.uid]
+        && request.resource.data.invite is string
+        && validExpiry(request.resource.data.expires);
+
+      // Den som styrer ligaen, endrer navn og lenke.
+      allow update: if isPlayer()
+        && resource.data.owner == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'invite', 'expires'])
+        && validName(request.resource.data.name)
+        && request.resource.data.invite is string
+        && validExpiry(request.resource.data.expires);
+
+      // Den som styrer ligaen, kan ta ut ett medlem om gangen, men ikke seg selv på denne måten.
+      allow update: if isPlayer()
+        && resource.data.owner == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
+        && request.resource.data.members.size() == resource.data.members.size() - 1
+        && resource.data.members.hasAll(request.resource.data.members)
+        && request.auth.uid in request.resource.data.members;
+
+      // Bli med: legg til seg selv sist i listen, med koden som gjelder nå.
+      allow update: if isPlayer()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
+        && !(request.auth.uid in resource.data.members)
+        && request.resource.data.members == resource.data.members.concat([request.auth.uid])
+        && request.resource.data.members.size() <= 15
+        && resource.data.invite.size() > 0
+        && resource.data.expires > request.time
+        && getAfter(/databases/$(database)/documents/leagues/$(id)/members/$(request.auth.uid)).data.code == resource.data.invite;
+
+      // Melde seg ut. Styrer man ligaen, må en annen i den overta.
+      allow update: if request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'owner'])
+        && request.auth.uid in resource.data.members
+        && request.resource.data.members == resource.data.members.removeAll([request.auth.uid])
+        && request.resource.data.owner in request.resource.data.members
+        && (request.resource.data.owner == resource.data.owner || resource.data.owner == request.auth.uid);
+
+      // Administratoren kan ta ut folk som mister tilgangen eller slettes.
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'owner'])
+        && resource.data.members.hasAll(request.resource.data.members)
+        && request.resource.data.owner in request.resource.data.members;
+
+      allow delete: if isAdmin() || (request.auth != null && resource.data.owner == request.auth.uid);
+
+      // Navn og total for hvert medlem. Hver og en oppdaterer bare sin egen.
+      match /members/{uid} {
+        allow read: if isAdmin() || (isPlayer() && request.auth.uid in league(id).members);
+        allow create: if isMe(uid) && isPlayer()
+          && uid in leagueAfter(id).members
+          && request.resource.data.keys().hasOnly(['name', 'total', 'code'])
+          && validMember(request.resource.data);
+        allow update: if isMe(uid) && isPlayer()
+          && uid in league(id).members
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'total'])
+          && validMember(request.resource.data);
+        allow delete: if isMe(uid) || isAdmin()
+          || (request.auth != null && league(id).owner == request.auth.uid);
+      }
     }
   }
 }

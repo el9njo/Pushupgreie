@@ -7,6 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
 import {
   getFirestore, collection, doc, onSnapshot, getDoc, updateDoc, writeBatch, query, where, deleteField, FieldPath, serverTimestamp,
+  getDocs, setDoc, arrayUnion, arrayRemove,
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 
 const YEAR = 2027;
@@ -43,6 +44,13 @@ let myScoreId = null;
 let scoreChecked = false;
 let invites = [];     // bare administratoren henter disse to
 let privates = {};
+let leagueJoin = true; // om ligalenker slipper inn nye brukere
+let leagues = [];      // ligaene mine, med medlemmer og totaler
+let leagueMembers = {};
+let memberListeners = {};
+let syncFailed = new Set();
+let board = "all";     // "all" eller ID-en til en liga
+let nextTab = "today";
 let goodbye = "";     // melding på innloggingssiden etter sletting
 
 let today = dayNow();
@@ -126,6 +134,7 @@ function render() {
     renderPeople();
     renderInvite();
   }
+  if ($("league").open) renderLeague();
 }
 
 function renderToday(mine) {
@@ -165,13 +174,19 @@ function renderSave(count, locked) {
 function renderBoard(mine) {
   const total = sum(mine);
   const goal = today < 1 ? 0 : goalSum(clamp(today));
-  const rows = visiblePlayers()
-    .map((p) => ({ ...p, total: sum(p) }))
+  const league = leagues.find((l) => l.id === board);
+  const rows = (league
+    ? leagueRows(league, mine)
+    : visiblePlayers().map((p) => ({ ...p, total: sum(p) })))
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "nb"));
 
   $("total").textContent = nf.format(total);
-  const all = scores.filter((x) => x.active).length;
-  $("my-place").textContent = all ? `${placeOf(total)}. plass av ${all}` : "";
+  // I en liga regnes plassen blant medlemmene, ellers blant alle deltakere.
+  const place = league ? (x) => rows.filter((r) => r.total > x).length + 1 : placeOf;
+  const all = league ? rows.length : scores.filter((x) => x.active).length;
+  $("my-place").textContent = all ? `${place(total)}. plass av ${all}${league ? ` i ${league.name}` : ""}` : "";
+  renderBoards();
+  $("open-league").hidden = !league;
   const ahead = rows.filter((p) => p.total > total).at(-1);
   const behind = rows.find((p) => p.total < total);
   const equal = rows.find((p) => p.total === total && p.id !== user.uid);
@@ -196,7 +211,7 @@ function renderBoard(mine) {
       li.append(span);
       return span;
     };
-    cell("place", placeOf(p.total));
+    cell("place", place(p.total));
     cell("name", p.name);
     cell("sum", nf.format(p.total));
     const bar = document.createElement("i");
@@ -207,6 +222,38 @@ function renderBoard(mine) {
   $("board-note").textContent = goal
     ? `Full strek er målet til og med ${fmt(clamp(today), { day: "numeric", month: "long" })}, ${nf.format(goal)}.`
     : `Hele året blir ${nf.format(goalSum(DAYS))} pushups.`;
+}
+
+// Mine egne tall tas fra dagene, så de alltid er ferske.
+function leagueRows(league, mine) {
+  const others = (leagueMembers[league.id] ?? []).filter((m) => m.id !== user.uid && league.members.includes(m.id));
+  return [{ id: user.uid, name: mine.name, total: sum(mine) }, ...others];
+}
+
+function renderBoards() {
+  const button = (text, pressed, onClick) => {
+    const b = document.createElement("button");
+    b.textContent = text;
+    if (pressed !== null) b.setAttribute("aria-pressed", pressed);
+    else b.className = "new";
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  const sorted = [...leagues].sort((a, b) => a.name.localeCompare(b.name, "nb"));
+  const index = [...$("boards").children].indexOf(document.activeElement);
+  const scroll = $("boards").scrollLeft;
+  $("boards").replaceChildren(
+    button("Alle", !sorted.some((l) => l.id === board), () => selectBoard("all")),
+    ...sorted.map((l) => button(l.name, l.id === board, () => selectBoard(l.id))),
+    button("+ Ny liga", null, openNewLeague));
+  $("boards").scrollLeft = scroll;
+  if (index >= 0) $("boards").children[index]?.focus({ preventScroll: true });
+}
+
+function selectBoard(id) {
+  board = id;
+  try { localStorage.setItem("board", id); } catch { /* bare en bekvemmelighet */ }
+  render();
 }
 
 function renderMonth(mine) {
@@ -271,9 +318,10 @@ function renderPeople() {
   $("people").replaceChildren(...sorted.map((p) => {
     const li = document.createElement("li");
     const name = document.createElement("span");
-    const joined = privates[p.id]?.joined?.toDate();
+    const { joined: time, via } = privates[p.id] ?? {};
+    const joined = time?.toDate();
     name.textContent = (p.active ? p.name : `${p.name} (uten tilgang)`) +
-      (joined ? `, ble med ${new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "long" }).format(joined)}` : "");
+      (joined ? `, ble med ${new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "long" }).format(joined)}${via ? ` via ${via}` : ""}` : "");
     name.classList.toggle("off", !p.active);
     li.append(name);
 
@@ -299,6 +347,7 @@ function renderPeople() {
     }, (data) => updateDoc(doc(db, "players", p.id), data));
     if (p.id !== adminUid) {
       action(p.active ? "Fjern tilgang" : "Gi tilgang", () => ({ active: !p.active }), async (data) => {
+        if (!data.active) await leaveAllLeagues(p.id);
         const link = await getDoc(doc(db, "private", p.id));
         const batch = writeBatch(db);
         batch.update(doc(db, "players", p.id), data);
@@ -453,11 +502,23 @@ onSubmit($("name-form"), async (data) => {
 
 // ---------- Hvem som ser tallene mine ----------
 
+const sharingMode = (p) => p.open ? "all" : p.listed === false ? "leagues" : "some";
+
+function renderSharing() {
+  const mode = $("sharing-form").who.value;
+  $("viewers-box").hidden = mode !== "some";
+  $("sharing-help").textContent = {
+    all: "Alle deltakere ser navnet og pushupsene dine.",
+    leagues: "Andre deltakere ser verken navnet eller tallene dine. Medlemmene i ligaene dine ser navnet og totalen.",
+    some: "De du velger, ser tallene dine. Andre deltakere ser bare navnet. Medlemmene i ligaene dine ser navnet og totalen.",
+  }[mode];
+}
+
 $("open-sharing").addEventListener("click", () => {
   const form = $("sharing-form");
   const mine = me();
-  form.who.value = mine.open ? "all" : "some";
-  const others = people.filter((p) => p.active && p.id !== user.uid)
+  form.who.value = sharingMode(mine);
+  const others = people.filter((p) => p.active && p.listed !== false && p.id !== user.uid)
     .sort((a, b) => a.name.localeCompare(b.name, "nb"));
   $("viewers").replaceChildren(...others.map((p) => {
     const label = document.createElement("label");
@@ -470,22 +531,28 @@ $("open-sharing").addEventListener("click", () => {
     return label;
   }));
   $("no-viewers").hidden = others.length > 0;
-  $("viewers-box").hidden = mine.open;
+  renderSharing();
   status(form, "");
   $("sharing").showModal();
 });
 $("sharing-form").addEventListener("change", () => {
-  $("viewers-box").hidden = $("sharing-form").who.value === "all";
+  renderSharing();
   status($("sharing-form"), "");
 });
 onSubmit($("sharing-form"), async () => {
   const form = $("sharing-form");
-  const open = form.who.value === "all";
-  const viewers = [...form.querySelectorAll("[name=viewer]:checked")].map((box) => box.value);
-  await updateDoc(doc(db, "logs", user.uid), { open, viewers });
+  const mode = form.who.value;
+  const open = mode === "all";
+  const viewers = mode === "leagues" ? [] :
+    [...form.querySelectorAll("[name=viewer]:checked")].map((box) => box.value);
+  const batch = writeBatch(db);
+  batch.update(doc(db, "logs", user.uid), { open, viewers });
+  batch.update(doc(db, "players", user.uid), { listed: mode !== "leagues" });
+  await batch.commit();
   status(form, open ? "Lagret. Alle deltakere ser tallene dine." :
+    mode === "leagues" ? "Lagret. Bare ligaene dine ser deg." :
     viewers.length ? `Lagret. ${plural(viewers.length, "deltaker", "deltakere")} ser tallene dine.` :
-    "Lagret. Bare du ser tallene dine.");
+    "Lagret. Bare du og ligaene dine ser tallene dine.");
 });
 
 onSubmit($("password-form"), async ({ current, next }) => {
@@ -518,13 +585,15 @@ function connectAuth(app) {
 
 // En deltaker består av fire dokumenter. Totalen ligger for seg selv under en tilfeldig ID,
 // slik at alle kan regne ut plassen sin uten å se hvem totalen tilhører.
-function addPlayer(batch, uid, name, { days = {}, active = true, invite } = {}) {
+function addPlayer(batch, uid, name, { invite, via } = {}) {
+  // Den som kommer inn gjennom en liga, vises bare der til de velger noe annet.
+  const open = !via;
   const score = doc(collection(db, "scores"));
-  batch.set(doc(db, "players", uid), { name, active });
-  batch.set(doc(db, "logs", uid), { days, open: true, viewers: [] });
+  batch.set(doc(db, "players", uid), { name, active: true, listed: open });
+  batch.set(doc(db, "logs", uid), { days: {}, open, viewers: [] });
   // Reglene bruker invitasjonskoden til å sjekke at personen har en gyldig lenke.
-  batch.set(doc(db, "private", uid), { scoreId: score.id, ...(invite && { invite, joined: serverTimestamp() }) });
-  batch.set(score, { total: sum({ days }), active });
+  batch.set(doc(db, "private", uid), { scoreId: score.id, ...(invite && { invite, joined: serverTimestamp() }), ...(via && { via }) });
+  batch.set(score, { total: 0, active: true });
 }
 
 // Koden står etter # i lenken. Den delen sender nettleseren aldri til serveren.
@@ -538,41 +607,65 @@ function forgetInvite() {
   history.replaceState(null, "", location.pathname);
 }
 
-// Viser skjemaet for nye deltakere. Den som alt er logget inn, trenger bare å velge navn.
-async function showJoin() {
-  const invite = await getDoc(doc(db, "invites", inviteCode));
-  if (!invite.exists() || invite.data().expires.toDate() <= new Date()) {
+let invite = null;   // innholdet i lenken: utløp, og eventuelt hvilken liga
+let isNewPlayer = true;
+
+// Viser skjemaet for den som åpner en lenke. Har man bruker fra før, gjelder det bare ligaen.
+async function showJoin(playerExists = false) {
+  const snap = await getDoc(doc(db, "invites", inviteCode));
+  invite = snap.data();
+  if (!invite || invite.expires.toDate() <= new Date()) {
     forgetInvite();
     return block("Invitasjonslenken har gått ut eller er stoppet. Be om en ny.", Boolean(user), !user);
   }
+  isNewPlayer = !playerExists;
   renderJoin();
   show("join");
 }
 
 function renderJoin() {
+  const { leagueName } = invite;
+  $("join-title").textContent = `Bli med ${leagueName ? `i ${leagueName}` : "på Pushups 2027"}`;
+  $("join-intro").textContent = (leagueName ? "En liga i Pushups 2027. " : "") +
+    "Én mer for hver dag. 1 den 1. januar, 365 på nyttårsaften.";
+  $("join-sharing").textContent = !leagueName
+    ? "De andre deltakerne ser navnet og pushupsene dine. Hvem som ser tallene, kan du endre etterpå."
+    : "Medlemmene i ligaen ser navnet og totalen din." +
+      (isNewPlayer ? " Andre deltakere ser deg ikke, med mindre du velger det etterpå." : "");
+  $("join-name").hidden = $("join-name").disabled = !isNewPlayer;
   $("join-account").hidden = $("join-account").disabled = Boolean(user);
-  $("join-login").textContent = user ? "Bruk en annen konto" : "Jeg har allerede bruker";
+  $("join-login").textContent = !user ? "Jeg har allerede bruker" : isNewPlayer ? "Bruk en annen konto" : "Ikke nå";
 }
 
-$("join-login").addEventListener("click", () => user ? signOut(auth) : show("login"));
+$("join-login").addEventListener("click", () => {
+  if (!user) return show("login");
+  if (isNewPlayer) return signOut(auth);
+  forgetInvite();
+  startSession(user);
+});
 onSubmit($("join-form"), async (data) => {
   const form = $("join-form");
-  const name = data.name.trim();
-  if (!name) return status(form, "Skriv inn et navn.", true);
+  const name = data.name?.trim();
+  if (isNewPlayer && !name) return status(form, "Skriv inn et navn.", true);
   joining = true; // ikke la innloggingen åpne siden før deltakeren er lagret
   try {
     if (!user) user = await createAccount(data.email.trim(), data.password);
     const existing = await getDoc(doc(db, "players", user.uid));
-    if (!existing.exists()) {
+    isNewPlayer = !existing.exists();
+    if (isNewPlayer) {
       const batch = writeBatch(db);
-      addPlayer(batch, user.uid, name, { invite: inviteCode });
+      addPlayer(batch, user.uid, name, { invite: inviteCode, via: invite.leagueName });
       await batch.commit();
+      isNewPlayer = false;
     }
+    if (invite.league) await joinLeague(existing.data()?.name ?? name);
   } catch (e) {
-    // Kontoen kan være laget selv om resten stoppet. Da gjenstår bare navnet.
+    // Kontoen kan være laget selv om resten stoppet. Da gjenstår bare det siste.
     renderJoin();
     if (e.code === "permission-denied") {
-      return status(form, "Invitasjonslenken virker ikke lenger. Be om en ny.", true);
+      return status(form, !invite.league ? "Invitasjonslenken virker ikke lenger. Be om en ny." :
+        isNewPlayer ? "Lenken virker ikke for nye brukere nå. Be den som styrer pushupsiden om en invitasjon." :
+        `Du kom ikke inn i ligaen. Den kan være full (maks ${LEAGUE_MAX}), eller lenken er stoppet.`, true);
     }
     throw e;
   } finally {
@@ -595,7 +688,16 @@ async function createAccount(email, password) {
 // ---------- Invitasjonslenke (bare administrator) ----------
 
 const INVITE_DAYS = 7;
-const inviteUrl = () => `${location.origin}${location.pathname}#bli-med=${invites[0].id}`;
+const inviteUrl = (code) => `${location.origin}${location.pathname}#bli-med=${code}`;
+const inviteExpiry = () => new Date(Date.now() + INVITE_DAYS * DAY_MS);
+const fmtExpiry = (time) => new Intl.DateTimeFormat("nb-NO",
+  { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }).format(time.toDate());
+
+async function copyText(button, text) {
+  await navigator.clipboard.writeText(text);
+  button.textContent = "Kopiert";
+  setTimeout(() => { button.textContent = "Kopier lenken"; }, 2000);
+}
 
 function randomCode() {
   const chars = "abcdefghijklmnopqrstuvwxyz012345"; // 32 tegn, så alle er like sannsynlige
@@ -603,40 +705,250 @@ function randomCode() {
 }
 
 function renderInvite() {
-  const active = invites[0] && invites[0].expires.toDate() > new Date();
+  const current = invites[0];
+  const active = current && current.expires.toDate() > new Date();
   $("invite-info").textContent = active
-    ? `Alle med lenken kan bli med, til og med ${new Intl.DateTimeFormat("nb-NO", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }).format(invites[0].expires.toDate())}.`
+    ? `Alle med lenken kan bli med, til og med ${fmtExpiry(current.expires)}.`
     : `Lag en lenke du kan dele. Den virker i ${INVITE_DAYS} dager, og alle som har den, kan lage sin egen bruker.`;
   $("invite-link").hidden = $("copy").hidden = $("stop-invite").hidden = !active;
-  $("invite-link").textContent = active ? inviteUrl() : "";
+  $("invite-link").textContent = active ? inviteUrl(current.id) : "";
   $("new-invite").textContent = active ? "Bytt til ny lenke" : "Lag lenke";
+  $("league-join").checked = leagueJoin;
 }
 
-// Det finnes bare én lenke om gangen, så en ny lenke stopper den gamle.
+// Det finnes bare én slik lenke om gangen, så en ny lenke stopper den gamle.
 async function replaceInvite(create) {
   const batch = writeBatch(db);
   for (const old of invites) batch.delete(doc(db, "invites", old.id));
-  if (create) batch.set(doc(db, "invites", randomCode()), { expires: new Date(Date.now() + INVITE_DAYS * DAY_MS) });
-  $("invite-status").textContent = "";
+  if (create) batch.set(doc(db, "invites", randomCode()), { expires: inviteExpiry() });
+  await tell("invite-status", batch.commit(), create ? "Ny lenke er klar." : "Lenken er stoppet.");
+}
+
+// Viser hvordan det gikk. Gir true hvis det gikk bra.
+async function tell(id, work, done) {
+  $(id).textContent = "";
   try {
-    await batch.commit();
-    $("invite-status").textContent = create ? "Ny lenke er klar." : "Lenken er stoppet.";
+    await work;
+    $(id).textContent = done;
+    return true;
   } catch (e) {
     console.error(e);
-    $("invite-status").textContent = errorText(e);
+    $(id).textContent = errorText(e);
+    return false;
   }
 }
 $("new-invite").addEventListener("click", () => replaceInvite(true));
 $("stop-invite").addEventListener("click", () => replaceInvite(false));
-$("copy").addEventListener("click", async () => {
-  await navigator.clipboard.writeText(inviteUrl());
-  $("copy").textContent = "Kopiert";
-  setTimeout(() => { $("copy").textContent = "Kopier lenken"; }, 2000);
+$("copy").addEventListener("click", () => copyText($("copy"), inviteUrl(invites[0].id)));
+$("league-join").addEventListener("change", () => {
+  const on = $("league-join").checked;
+  tell("invite-status", setDoc(doc(db, "settings", "app"), { leagueJoin: on }),
+    on ? "Ligalenker slipper inn nye brukere." : "Ligalenker virker bare for dem som har bruker.");
 });
+
+// ---------- Ligaer ----------
+
+const LEAGUE_MAX = 15; // samme tall står i firestore.rules
+const memberDoc = (league, uid) => doc(db, "leagues", league, "members", uid);
+const openLeague = () => leagues.find((l) => l.id === board);
+
+function openNewLeague() {
+  $("new-league-form").reset();
+  status($("new-league-form"), "");
+  $("new-league").showModal();
+}
+onSubmit($("new-league-form"), async (data) => {
+  const name = data.name.trim();
+  if (!name) return status($("new-league-form"), "Skriv inn et navn.", true);
+  const league = doc(collection(db, "leagues"));
+  const code = randomCode(), expires = inviteExpiry();
+  const batch = writeBatch(db);
+  batch.set(league, { name, owner: user.uid, members: [user.uid], invite: code, expires });
+  batch.set(memberDoc(league.id, user.uid), { name: me().name, total: sum(myLog), code });
+  batch.set(doc(db, "invites", code), { expires, league: league.id, leagueName: name });
+  await batch.commit();
+  $("new-league").close();
+  selectBoard(league.id);
+  showLeague();
+});
+
+async function joinLeague(name) {
+  const log = await getDoc(doc(db, "logs", user.uid));
+  const batch = writeBatch(db);
+  batch.update(doc(db, "leagues", invite.league), { members: arrayUnion(user.uid) });
+  // Reglene sammenligner koden med den som gjelder for ligaen.
+  batch.set(memberDoc(invite.league, user.uid), { name, total: sum(log.data()), code: inviteCode });
+  try {
+    await batch.commit();
+  } catch (e) {
+    // Avslag kan bety at man alt er medlem.
+    const mine = await getDocs(query(collection(db, "leagues"), where("members", "array-contains", user.uid)));
+    if (!mine.docs.some((d) => d.id === invite.league)) throw e;
+  }
+  try { localStorage.setItem("board", invite.league); } catch { /* bare en bekvemmelighet */ }
+  nextTab = "board";
+}
+
+function showLeague() {
+  $("league-status").textContent = "";
+  renderLeague();
+  $("league").showModal();
+}
+$("open-league").addEventListener("click", showLeague);
+
+function renderLeague() {
+  const league = openLeague();
+  if (!league) return $("league").close();
+  const owner = league.owner === user.uid;
+  const active = league.invite && league.expires.toDate() > new Date();
+  const full = league.members.length >= LEAGUE_MAX;
+  $("league-title").textContent = league.name;
+  $("league-info").textContent =
+    full ? "Ligaen er full." :
+    active ? `Alle med lenken kan bli med, til og med ${fmtExpiry(league.expires)}.` :
+    owner ? `Lag en lenke du kan dele. Den virker i ${INVITE_DAYS} dager.` :
+    "Invitasjonslenken har gått ut. Den som styrer ligaen, kan lage en ny.";
+  const showLink = active && !full;
+  $("league-link").hidden = $("league-copy").hidden = !showLink;
+  $("league-link").textContent = showLink ? inviteUrl(league.invite) : "";
+  $("league-new-link").hidden = !owner || full;
+  $("league-new-link").textContent = active ? "Bytt til ny lenke" : "Lag lenke";
+  $("league-stop-link").hidden = !owner || !active;
+  $("league-rename").hidden = $("league-delete").hidden = !owner;
+  $("league-leave").hidden = league.members.length === 1;
+  $("league-count").textContent = `${league.members.length} av ${LEAGUE_MAX} medlemmer`;
+
+  const rows = leagueRows(league, me()).sort((a, b) => a.name.localeCompare(b.name, "nb"));
+  $("league-members").replaceChildren(...rows.map((m) => {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = m.name + (m.id === league.owner ? " (styrer ligaen)" : "");
+    li.append(name);
+    if (owner && m.id !== user.uid) {
+      const b = document.createElement("button");
+      b.className = "link";
+      b.textContent = "Fjern fra ligaen";
+      b.addEventListener("click", () => {
+        if (!confirm(`Fjerne ${m.name} fra ${league.name}?`)) return;
+        // Ny lenke samtidig, ellers kan personen bare bli med igjen.
+        const batch = writeBatch(db);
+        takeOut(batch, league, m.id);
+        tell("league-status", batch.commit().then(() => league.invite && replaceLeagueInvite(league, true)),
+          `${m.name} er fjernet, og ligaen har fått ny lenke.`);
+      });
+      li.append(b);
+    }
+    return li;
+  }));
+}
+
+function replaceLeagueInvite(league, create) {
+  const batch = writeBatch(db);
+  const code = create ? randomCode() : "", expires = inviteExpiry();
+  batch.update(doc(db, "leagues", league.id), { invite: code, expires });
+  if (league.invite) batch.delete(doc(db, "invites", league.invite));
+  if (create) batch.set(doc(db, "invites", code), { expires, league: league.id, leagueName: league.name });
+  return batch.commit();
+}
+
+// Tar én person ut av ligaen. Styrer personen ligaen, overtar den som har vært med lengst.
+// Er personen den siste, slettes ligaen.
+function takeOut(batch, league, uid) {
+  const rest = league.members.filter((id) => id !== uid);
+  batch.delete(memberDoc(league.id, uid));
+  if (rest.length) {
+    batch.update(doc(db, "leagues", league.id),
+      { members: arrayRemove(uid), ...(league.owner === uid && { owner: rest[0] }) });
+  } else {
+    batch.delete(doc(db, "leagues", league.id));
+    if (league.invite) batch.delete(doc(db, "invites", league.invite));
+  }
+}
+
+async function leaveAllLeagues(uid) {
+  const snap = await getDocs(query(collection(db, "leagues"), where("members", "array-contains", uid)));
+  for (const d of snap.docs) {
+    const batch = writeBatch(db);
+    takeOut(batch, { id: d.id, ...d.data() }, uid);
+    await batch.commit();
+  }
+}
+
+$("league-copy").addEventListener("click", () => copyText($("league-copy"), inviteUrl(openLeague().invite)));
+$("league-new-link").addEventListener("click", () =>
+  tell("league-status", replaceLeagueInvite(openLeague(), true), "Ny lenke er klar."));
+$("league-stop-link").addEventListener("click", () =>
+  tell("league-status", replaceLeagueInvite(openLeague(), false), "Lenken er stoppet."));
+$("league-rename").addEventListener("click", () => {
+  const league = openLeague();
+  const name = prompt("Nytt navn på ligaen", league.name)?.trim().slice(0, 30);
+  if (!name) return;
+  const batch = writeBatch(db);
+  batch.update(doc(db, "leagues", league.id), { name });
+  if (league.invite) batch.update(doc(db, "invites", league.invite), { leagueName: name });
+  tell("league-status", batch.commit(), "Navnet er endret.");
+});
+$("league-leave").addEventListener("click", async () => {
+  const league = openLeague();
+  if (!confirm(`Melde deg ut av ${league.name}?`)) return;
+  const batch = writeBatch(db);
+  takeOut(batch, league, user.uid);
+  if (await tell("league-status", batch.commit(), "")) $("league").close();
+});
+$("league-delete").addEventListener("click", async () => {
+  const league = openLeague();
+  if (!confirm(`Slette ${league.name} for alle medlemmene? Pushupsene deres blir ikke slettet.`)) return;
+  const batch = writeBatch(db);
+  for (const uid of league.members) batch.delete(memberDoc(league.id, uid));
+  batch.delete(doc(db, "leagues", league.id));
+  if (league.invite) batch.delete(doc(db, "invites", league.invite));
+  if (await tell("league-status", batch.commit(), "")) $("league").close();
+});
+
+function listenToLeagues() {
+  listen(query(collection(db, "leagues"), where("members", "array-contains", user.uid)), (snap) => {
+    leagues = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    for (const id of Object.keys(memberListeners)) {
+      if (leagues.some((l) => l.id === id)) continue;
+      memberListeners[id]();
+      delete memberListeners[id];
+      delete leagueMembers[id];
+    }
+    for (const d of snap.docs) {
+      // Reglene slipper meg først til medlemmene når ligaen er lagret i databasen.
+      if (memberListeners[d.id] || d.metadata.hasPendingWrites) continue;
+      memberListeners[d.id] = onSnapshot(collection(db, "leagues", d.id, "members"), (members) => {
+        leagueMembers[d.id] = members.docs.map((m) => ({ id: m.id, ...m.data() }));
+        update();
+      }, (e) => {
+        console.error(e); // skjer når man blir tatt ut av ligaen
+        delete memberListeners[d.id];
+      });
+    }
+    update();
+  }, { includeMetadataChanges: true });
+}
+
+// Holder navnet og totalen min oppdatert i hver liga.
+function syncLeagues() {
+  const mine = me();
+  const now = { name: mine.name, total: sum(mine) };
+  for (const league of leagues) {
+    const saved = leagueMembers[league.id]?.find((m) => m.id === user.uid);
+    if (!saved || syncFailed.has(league.id)) continue;
+    if (saved.name === now.name && saved.total === now.total) continue;
+    Object.assign(saved, now); // så samme endring ikke sendes flere ganger
+    updateDoc(memberDoc(league.id, user.uid), now).catch((e) => {
+      console.error(e);
+      syncFailed.add(league.id);
+    });
+  }
+}
 
 // ---------- Sletting ----------
 
 async function deletePlayerData(uid) {
+  await leaveAllLeagues(uid);
   const link = await getDoc(doc(db, "private", uid));
   const batch = writeBatch(db);
   if (link.exists()) batch.delete(doc(db, "scores", link.data().scoreId));
@@ -691,6 +1003,9 @@ async function startSession(u) {
   scoreChecked = false;
   invites = [];
   privates = {};
+  leagues = [];
+  leagueMembers = {};
+  syncFailed = new Set();
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   for (const f of document.querySelectorAll("form")) { f.reset(); status(f, ""); }
   show("loading");
@@ -713,7 +1028,12 @@ async function startSession(u) {
       }
       if (!player.data().active) return block("Du har ikke lenger tilgang til telleren. Snakk med den som styrer den.", true);
     }
-    if (inviteCode) forgetInvite();
+    if (inviteCode) {
+      // Den som har bruker, kan bare bruke lenken til å bli med i en liga.
+      const snap = await getDoc(doc(db, "invites", inviteCode));
+      if (snap.data()?.league) return await showJoin(true);
+      forgetInvite();
+    }
 
     $("open-admin").hidden = !isAdmin;
     $("open-delete").hidden = isAdmin; // uten administrator kan ingen styre telleren
@@ -721,7 +1041,9 @@ async function startSession(u) {
     selected = clamp(today);
     month = dateOf(selected).getUTCMonth();
     draft = null;
-    showTab("today");
+    try { board = localStorage.getItem("board") ?? "all"; } catch { board = "all"; }
+    showTab(nextTab);
+    nextTab = "today";
     listenToPeople();
   } catch (e) {
     console.error(e);
@@ -730,8 +1052,9 @@ async function startSession(u) {
 }
 
 function stopListening() {
-  for (const stop of listeners) stop();
+  for (const stop of [...listeners, ...Object.values(memberListeners)]) stop();
   listeners = [];
+  memberListeners = {};
 }
 
 function listen(source, onData, options = {}) {
@@ -746,23 +1069,45 @@ function listen(source, onData, options = {}) {
 }
 
 function listenToPeople() {
-  let started = false;
-  listen(collection(db, "players"), (snap) => {
-    people = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    const mine = snap.docs.find((d) => d.id === user.uid);
-    if (!mine) {
-      // Et tomt svar fra mellomlageret betyr bare at vi ikke har nett ennå.
-      if (!snap.metadata.fromCache) show("setup");
-      return;
-    }
-    // Reglene slipper meg først til tallene når deltakeren min er lagret i databasen.
-    if (!started && !mine.metadata.hasPendingWrites) {
-      started = true;
-      if (user.uid === adminUid) moveOldData();
-      listenToNumbers();
-    }
+  const isAdmin = user.uid === adminUid;
+  let mine = null, others = [], started = false;
+  const merge = () => {
+    people = [mine, ...others.filter((p) => p.id !== user.uid)];
     update();
+  };
+  listen(doc(db, "players", user.uid), (snap) => {
+    if (!snap.exists()) {
+      // Et tomt svar fra mellomlageret betyr bare at vi ikke har nett ennå.
+      if (snap.metadata.fromCache) return;
+      if (isAdmin) return show("setup");
+      stopListening();
+      return block("Kontoen din er ikke lenger med i konkurransen.", true);
+    }
+    mine = { id: snap.id, ...snap.data() };
+    // Reglene slipper meg først til resten når deltakeren min er lagret i databasen.
+    if (!started && !snap.metadata.hasPendingWrites) {
+      started = true;
+      const all = collection(db, "players");
+      // Den som bare vises i ligaene sine, ligger ikke i listen til de andre.
+      listen(isAdmin ? all : query(all, where("listed", "==", true)), (list) => {
+        others = list.docs.map((d) => ({ id: d.id, ...d.data() }));
+        if (isAdmin) markListed(others);
+        merge();
+      });
+      listenToNumbers();
+      listenToLeagues();
+    }
+    merge();
   }, { includeMetadataChanges: true });
+}
+
+// Deltakere fra før ligaene kom, mangler feltet som sier at navnet vises for alle.
+function markListed(all) {
+  const old = all.filter((p) => p.listed === undefined);
+  if (!old.length) return;
+  const batch = writeBatch(db);
+  for (const p of old) batch.update(doc(db, "players", p.id), { listed: true });
+  batch.commit().catch(console.error);
 }
 
 function listenToNumbers() {
@@ -783,7 +1128,11 @@ function listenToNumbers() {
   });
   if (user.uid === adminUid) {
     listen(collection(db, "invites"), (snap) => {
-      invites = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      invites = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((i) => !i.league);
+      update();
+    });
+    listen(doc(db, "settings", "app"), (snap) => {
+      leagueJoin = snap.data()?.leagueJoin ?? true;
       update();
     });
     listen(collection(db, "private"), (snap) => {
@@ -802,6 +1151,7 @@ function update() {
   show("app");
   render();
   checkScore();
+  syncLeagues();
 }
 
 // Retter totalen én gang per innlogging, hvis den ikke stemmer med dagene.
@@ -813,19 +1163,4 @@ function checkScore() {
   if (mine.total !== total) updateDoc(doc(db, "scores", myScoreId), { total }).catch(console.error);
 }
 
-// Før lå pushupsene sammen med navnet. Administratoren flytter dem første gang siden åpnes.
-async function moveOldData() {
-  const old = people.filter((p) => p.days);
-  try {
-    for (const p of old) {
-      const batch = writeBatch(db);
-      addPlayer(batch, p.id, p.name, { days: p.days, active: p.active });
-      await batch.commit();
-    }
-  } catch (e) {
-    console.error(e);
-    stopListening();
-    block("Fikk ikke oppdatert databasen. Publiser den nyeste firestore.rules i Firebase, og last siden på nytt.", true);
-  }
-}
 start();

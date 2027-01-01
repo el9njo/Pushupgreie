@@ -8,7 +8,7 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == 'MqqiDW3souO3BGAj8pbVlDzk3F32';
     }
 
-    // En konto alene gir ikke tilgang. Administratoren må ha lagt inn personen.
+    // En konto alene gir ikke tilgang. Man må ha blitt med gjennom en invitasjonslenke.
     function isPlayer() {
       return request.auth != null
         && get(/databases/$(database)/documents/players/$(request.auth.uid)).data.active == true;
@@ -37,10 +37,44 @@ service cloud.firestore {
         && after.viewers is list && after.viewers.size() <= 200;
     }
 
+    function isMe(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    // Koden må høre til en lenke som finnes og ikke har gått ut.
+    function validInvite(code) {
+      return code is string
+        && get(/databases/$(database)/documents/invites/$(code)).data.expires > request.time;
+    }
+
+    // Ny deltaker: alle fire dokumentene lages samtidig, med gyldig kode i private.
+    function isJoining(uid) {
+      return isMe(uid)
+        && !exists(/databases/$(database)/documents/players/$(uid))
+        && !exists(/databases/$(database)/documents/private/$(uid))
+        && validInvite(getAfter(/databases/$(database)/documents/private/$(uid)).data.invite);
+    }
+
+    // Invitasjonslenker. Man må kjenne koden for å slå opp en lenke.
+    match /invites/{code} {
+      allow get: if true;
+      allow list, delete: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['expires'])
+        && request.resource.data.expires is timestamp
+        && request.resource.data.expires <= request.time + duration.value(8, 'd');
+    }
+
     // Navn og tilgang. Alle deltakere ser navnene.
     match /players/{uid} {
-      allow read: if isAdmin() || isPlayer();
-      // Bare administratoren legger til folk, fjerner tilgang og endrer andres navn.
+      allow get: if isMe(uid) || isAdmin() || isPlayer();
+      allow list: if isAdmin() || isPlayer();
+      allow create: if isJoining(uid)
+        && request.resource.data.keys().hasOnly(['name', 'active'])
+        && validName(request.resource.data.name)
+        && request.resource.data.active == true;
+      allow delete: if isMe(uid) || isAdmin();
+      // Bare administratoren fjerner tilgang og endrer andres navn.
       allow create, update: if isAdmin()
         && request.resource.data.keys().hasOnly(['name', 'active'])
         && validName(request.resource.data.name)
@@ -63,6 +97,12 @@ service cloud.firestore {
         && request.resource.data.days is map
         && request.resource.data.open is bool
         && request.resource.data.viewers is list;
+      allow create: if isJoining(uid)
+        && request.resource.data.keys().hasOnly(['days', 'open', 'viewers'])
+        && request.resource.data.days.size() == 0
+        && request.resource.data.open is bool
+        && request.resource.data.viewers.size() == 0;
+      allow delete: if isMe(uid) || isAdmin();
       allow update: if isPlayer() && request.auth.uid == uid
         && (validSharing(resource.data, request.resource.data)
           || validLog(resource.data, request.resource.data));
@@ -71,6 +111,14 @@ service cloud.firestore {
     // Totaler uten navn, så alle kan regne ut plassen sin.
     match /scores/{scoreId} {
       allow read: if isPlayer();
+      allow create: if request.auth != null
+        && isJoining(request.auth.uid)
+        && getAfter(/databases/$(database)/documents/private/$(request.auth.uid)).data.scoreId == scoreId
+        && request.resource.data.keys().hasOnly(['total', 'active'])
+        && request.resource.data.total == 0
+        && request.resource.data.active == true;
+      allow delete: if isAdmin() || (request.auth != null
+        && get(/databases/$(database)/documents/private/$(request.auth.uid)).data.scoreId == scoreId);
       allow create: if isAdmin()
         && request.resource.data.keys().hasOnly(['total', 'active'])
         && request.resource.data.total is int
@@ -90,6 +138,13 @@ service cloud.firestore {
       allow create: if isAdmin()
         && request.resource.data.keys().hasOnly(['scoreId'])
         && request.resource.data.scoreId is string;
+      // Totalen må være ny, ellers kunne man ha koblet seg til en annens total.
+      allow create: if isJoining(uid)
+        && request.resource.data.keys().hasOnly(['scoreId', 'invite', 'joined'])
+        && request.resource.data.scoreId is string
+        && !exists(/databases/$(database)/documents/scores/$(request.resource.data.scoreId))
+        && request.resource.data.joined == request.time;
+      allow delete: if isMe(uid) || isAdmin();
     }
   }
 }

@@ -24,18 +24,20 @@ Siden ligger på GitHub Pages. Innlogging og tall ligger i Firebase (gratisplane
 
 1. Commit og push til `main`.
 2. På GitHub, under **Settings → Pages**: velg **Deploy from a branch**, `main` og `/ (root)`.
-3. Siden kommer på <https://el9njo.github.io/Pushupgreie/>.
+3. Siden ligger på <https://pushupkonk.no>.
 
-Første gang du logger inn, velger du navnet ditt. Deretter legger du til andre under **Deltakere**.
+Første gang du logger inn, velger du navnet ditt. Deretter lager du en invitasjonslenke under **Meny → Deltakere** og deler den.
 
 ## Hvem kan gjøre hva
 
-- Bare du kan legge til deltakere og fjerne tilgang.
+- Nye deltakere lager sin egen bruker gjennom en invitasjonslenke. Bare du kan lage og stoppe lenken, og den varer i 7 dager.
+- Bare du kan fjerne tilgang eller slette andre. Sletter du noen under **Deltakere**, blir selve innloggingen liggende i Firebase under **Authentication → Users**.
+- Hver deltaker kan slette sin egen konto og alt som er lagret om seg.
 - Hver deltaker kan endre sitt eget navn under **Meny → Endre navn**. Du kan endre alles.
 - Hver deltaker fører bare sine egne tall, og velger under **Meny → Hvem ser pushupsene mine?** om alle eller bare utvalgte får se dem.
 - Alle deltakere ser navnene på de andre, og sin egen plass blant alle.
 - På nettsiden følger du de samme reglene som de andre. I Firebase-konsollen kan du likevel se og endre alt, siden du eier prosjektet.
-- Uten tilgang ser man bare innloggingssiden. Noen med teknisk innsikt kan lage seg en konto i Firebase, men den gir ikke tilgang før du har lagt inn personen.
+- Uten tilgang ser man bare innloggingssiden. Noen med teknisk innsikt kan lage seg en konto i Firebase, men den gir ikke tilgang uten en gyldig invitasjonslenke.
 - Koden i repoet er synlig for alle hvis repoet er offentlig. Verdiene i `config.js` er ikke hemmelige. Ikke legg passord i repoet.
 
 ## Hvor dataene ligger i Firestore
@@ -43,10 +45,13 @@ Første gang du logger inn, velger du navnet ditt. Deretter legger du til andre 
 - `players`: navn og tilgang.
 - `logs`: pushups per dag, og hvem som får se dem.
 - `scores`: totalen til hver deltaker, uten navn. Brukes til å regne ut plassen. En teknisk kyndig deltaker kan hente disse totalene, men ikke se hvem de tilhører.
-- `private`: hvilken total som hører til hvem.
+- `private`: hvilken total som hører til hvem, og når personen ble med.
+- `invites`: invitasjonslenken som gjelder nå.
 
 Når `firestore.rules` endres, må du lime den inn på nytt i Firebase og trykke **Publish**.
 
 ## Kjøre lokalt
 
 `python3 -m http.server` i mappa, og åpne <http://localhost:8000>.
+
+Hva som lagres, står i `personvern.html`. Oppdater den når appen begynner å lagre noe nytt.

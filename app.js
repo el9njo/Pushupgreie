@@ -3,10 +3,10 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebas
 import {
   getAuth, connectAuthEmulator, onAuthStateChanged, signInWithEmailAndPassword, signOut,
   createUserWithEmailAndPassword, sendPasswordResetEmail, updatePassword,
-  reauthenticateWithCredential, EmailAuthProvider,
+  reauthenticateWithCredential, EmailAuthProvider, deleteUser,
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
 import {
-  getFirestore, collection, doc, onSnapshot, getDoc, updateDoc, writeBatch, query, where, deleteField, FieldPath,
+  getFirestore, collection, doc, onSnapshot, getDoc, updateDoc, writeBatch, query, where, deleteField, FieldPath, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 
 const YEAR = 2027;
@@ -41,6 +41,9 @@ let sharedLogs = {}; // tallene til dem som har valgt meg
 let scores = [];     // totalene til alle, uten navn
 let myScoreId = null;
 let scoreChecked = false;
+let invites = [];     // bare administratoren henter disse to
+let privates = {};
+let goodbye = "";     // melding på innloggingssiden etter sletting
 
 let today = dayNow();
 let selected = clamp(today);
@@ -61,11 +64,13 @@ const placeOf = (total) => scores.filter((x) => x.active && x.total > total).len
 const sum = (p) => Object.values(p.days).reduce((a, b) => a + b, 0);
 
 function show(id) {
-  for (const s of ["loading", "blocked", "login", "setup", "app"]) $(s).hidden = s !== id;
+  for (const s of ["loading", "blocked", "login", "join", "setup", "app"]) $(s).hidden = s !== id;
 }
-function block(text, canLogOut = false) {
+function block(text, signedIn = false, canLogIn = false) {
   $("blocked-text").textContent = text;
-  $("blocked-logout").hidden = !canLogOut;
+  $("blocked-actions").hidden = !signedIn;
+  $("blocked-delete").hidden = user?.uid === adminUid;
+  $("blocked-login").hidden = !canLogIn;
   show("blocked");
 }
 function status(form, text, isError = false) {
@@ -83,8 +88,9 @@ const ERRORS = {
   "auth/network-request-failed": "Får ikke kontakt med Firebase. Sjekk nettet og prøv igjen.",
   "auth/weak-password": "Passordet er for svakt. Bruk minst 8 tegn.",
   "auth/password-does-not-meet-requirements": "Passordet er for svakt. Bruk et lengre passord.",
-  "auth/email-already-in-use": "E-posten har allerede en konto. Slett kontoen i Firebase under Authentication hvis du vil lage den på nytt.",
+  "auth/email-already-in-use": "E-posten har allerede en bruker. Velg «Jeg har allerede bruker» for å logge inn.",
   "auth/operation-not-allowed": "Innlogging med e-post og passord er ikke slått på i Firebase.",
+  "unavailable": "Får ikke kontakt med databasen. Sjekk nettet og last siden på nytt.",
   "permission-denied": "Databasen sa nei. Sjekk at reglene er publisert, og at du fortsatt har tilgang.",
 };
 const errorText = (e) => ERRORS[e.code] ?? `Noe gikk galt (${e.code ?? e.message}).`;
@@ -116,7 +122,10 @@ function render() {
   renderToday(mine);
   renderBoard(mine);
   renderMonth(mine);
-  if ($("admin").open) renderPeople();
+  if ($("admin").open) {
+    renderPeople();
+    renderInvite();
+  }
 }
 
 function renderToday(mine) {
@@ -262,7 +271,9 @@ function renderPeople() {
   $("people").replaceChildren(...sorted.map((p) => {
     const li = document.createElement("li");
     const name = document.createElement("span");
-    name.textContent = p.active ? p.name : `${p.name} (uten tilgang)`;
+    const joined = privates[p.id]?.joined?.toDate();
+    name.textContent = (p.active ? p.name : `${p.name} (uten tilgang)`) +
+      (joined ? `, ble med ${new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "long" }).format(joined)}` : "");
     name.classList.toggle("off", !p.active);
     li.append(name);
 
@@ -294,6 +305,8 @@ function renderPeople() {
         batch.update(doc(db, "scores", link.data().scoreId), data); // teller bare med når man har tilgang
         await batch.commit();
       });
+      action("Slett", () => confirm(`Slette ${p.name} og alle pushupsene? Det kan ikke angres.`),
+        () => deletePlayerData(p.id));
     }
     return li;
   }));
@@ -483,23 +496,19 @@ onSubmit($("password-form"), async ({ current, next }) => {
 });
 
 for (const id of ["logout", "blocked-logout"]) $(id).addEventListener("click", () => signOut(auth));
+$("blocked-login").addEventListener("click", () => show("login"));
 $("open-password").addEventListener("click", () => $("password").showModal());
 $("open-admin").addEventListener("click", () => {
-  $("invite").hidden = true;
-  if (!$("add-form").password.value) $("add-form").password.value = randomPassword();
+  $("people-status").textContent = $("invite-status").textContent = "";
   renderPeople();
+  renderInvite();
   $("admin").showModal();
 });
 for (const b of document.querySelectorAll("[data-close]")) {
   b.addEventListener("click", () => b.closest("dialog").close());
 }
 
-// ---------- Legge til deltakere (bare administrator) ----------
-
-function randomPassword() {
-  const chars = "abcdefghjkmnpqrstuvwxyz23456789"; // uten tegn som er lette å forveksle
-  return Array.from(crypto.getRandomValues(new Uint32Array(10)), (x) => chars[x % chars.length]).join("");
-}
+// ---------- Nye deltakere ----------
 
 function connectAuth(app) {
   const a = getAuth(app);
@@ -509,47 +518,152 @@ function connectAuth(app) {
 
 // En deltaker består av fire dokumenter. Totalen ligger for seg selv under en tilfeldig ID,
 // slik at alle kan regne ut plassen sin uten å se hvem totalen tilhører.
-function addPlayer(batch, uid, name, days = {}, active = true) {
+function addPlayer(batch, uid, name, { days = {}, active = true, invite } = {}) {
   const score = doc(collection(db, "scores"));
   batch.set(doc(db, "players", uid), { name, active });
   batch.set(doc(db, "logs", uid), { days, open: true, viewers: [] });
-  batch.set(doc(db, "private", uid), { scoreId: score.id });
+  // Reglene bruker invitasjonskoden til å sjekke at personen har en gyldig lenke.
+  batch.set(doc(db, "private", uid), { scoreId: score.id, ...(invite && { invite, joined: serverTimestamp() }) });
   batch.set(score, { total: sum({ days }), active });
 }
 
-// Å opprette en konto logger inn som den nye brukeren. Det skjer i en egen
-// Firebase-instans, slik at administratoren forblir innlogget her.
-let helperAuth;
-onSubmit($("add-form"), async (data) => {
-  const name = data.name.trim(), email = data.email.trim(), password = data.password;
-  $("invite").hidden = true;
-  helperAuth ??= connectAuth(initializeApp(firebaseConfig, "ny-deltaker"));
-  let created;
+// Koden står etter # i lenken. Den delen sender nettleseren aldri til serveren.
+const readInvite = () => location.hash.match(/^#bli-med=([a-z0-9]{24})$/)?.[1] ?? null;
+let inviteCode = readInvite();
+let joining = false;
+addEventListener("hashchange", () => { if (readInvite()) location.reload(); });
+
+function forgetInvite() {
+  inviteCode = null;
+  history.replaceState(null, "", location.pathname);
+}
+
+// Viser skjemaet for nye deltakere. Den som alt er logget inn, trenger bare å velge navn.
+async function showJoin() {
+  const invite = await getDoc(doc(db, "invites", inviteCode));
+  if (!invite.exists() || invite.data().expires.toDate() <= new Date()) {
+    forgetInvite();
+    return block("Invitasjonslenken har gått ut eller er stoppet. Be om en ny.", Boolean(user), !user);
+  }
+  renderJoin();
+  show("join");
+}
+
+function renderJoin() {
+  $("join-account").hidden = $("join-account").disabled = Boolean(user);
+  $("join-login").textContent = user ? "Bruk en annen konto" : "Jeg har allerede bruker";
+}
+
+$("join-login").addEventListener("click", () => user ? signOut(auth) : show("login"));
+onSubmit($("join-form"), async (data) => {
+  const form = $("join-form");
+  const name = data.name.trim();
+  if (!name) return status(form, "Skriv inn et navn.", true);
+  joining = true; // ikke la innloggingen åpne siden før deltakeren er lagret
   try {
-    created = await createUserWithEmailAndPassword(helperAuth, email, password);
+    if (!user) user = await createAccount(data.email.trim(), data.password);
+    const existing = await getDoc(doc(db, "players", user.uid));
+    if (!existing.exists()) {
+      const batch = writeBatch(db);
+      addPlayer(batch, user.uid, name, { invite: inviteCode });
+      await batch.commit();
+    }
+  } catch (e) {
+    // Kontoen kan være laget selv om resten stoppet. Da gjenstår bare navnet.
+    renderJoin();
+    if (e.code === "permission-denied") {
+      return status(form, "Invitasjonslenken virker ikke lenger. Be om en ny.", true);
+    }
+    throw e;
+  } finally {
+    joining = false;
+  }
+  forgetInvite();
+  startSession(user);
+});
+
+async function createAccount(email, password) {
+  try {
+    return (await createUserWithEmailAndPassword(auth, email, password)).user;
   } catch (e) {
     if (e.code !== "auth/email-already-in-use") throw e;
-    // Kontoen kan finnes fra et forsøk som stoppet halvveis. Da virker samme passord.
-    created = await signInWithEmailAndPassword(helperAuth, email, password).catch(() => { throw e; });
+    // Har personen skrevet riktig passord til en konto som finnes, logger vi bare inn.
+    return (await signInWithEmailAndPassword(auth, email, password).catch(() => { throw e; })).user;
   }
-  const uid = created.user.uid;
-  await signOut(helperAuth);
-  if (people.some((p) => p.id === uid)) return status($("add-form"), "Denne personen er allerede deltaker.", true);
-  const batch = writeBatch(db);
-  addPlayer(batch, uid, name);
-  await batch.commit();
+}
 
-  $("invite-text").textContent =
-    `Pushups 2027: ${location.origin}${location.pathname}\nE-post: ${email}\nPassord: ${password}`;
-  $("invite").hidden = false;
-  $("add-form").reset();
-  $("add-form").password.value = randomPassword();
-  status($("add-form"), `${name} er lagt til.`);
-});
+// ---------- Invitasjonslenke (bare administrator) ----------
+
+const INVITE_DAYS = 7;
+const inviteUrl = () => `${location.origin}${location.pathname}#bli-med=${invites[0].id}`;
+
+function randomCode() {
+  const chars = "abcdefghijklmnopqrstuvwxyz012345"; // 32 tegn, så alle er like sannsynlige
+  return Array.from(crypto.getRandomValues(new Uint8Array(24)), (x) => chars[x % 32]).join("");
+}
+
+function renderInvite() {
+  const active = invites[0] && invites[0].expires.toDate() > new Date();
+  $("invite-info").textContent = active
+    ? `Alle med lenken kan bli med, til og med ${new Intl.DateTimeFormat("nb-NO", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }).format(invites[0].expires.toDate())}.`
+    : `Lag en lenke du kan dele. Den virker i ${INVITE_DAYS} dager, og alle som har den, kan lage sin egen bruker.`;
+  $("invite-link").hidden = $("copy").hidden = $("stop-invite").hidden = !active;
+  $("invite-link").textContent = active ? inviteUrl() : "";
+  $("new-invite").textContent = active ? "Bytt til ny lenke" : "Lag lenke";
+}
+
+// Det finnes bare én lenke om gangen, så en ny lenke stopper den gamle.
+async function replaceInvite(create) {
+  const batch = writeBatch(db);
+  for (const old of invites) batch.delete(doc(db, "invites", old.id));
+  if (create) batch.set(doc(db, "invites", randomCode()), { expires: new Date(Date.now() + INVITE_DAYS * DAY_MS) });
+  $("invite-status").textContent = "";
+  try {
+    await batch.commit();
+    $("invite-status").textContent = create ? "Ny lenke er klar." : "Lenken er stoppet.";
+  } catch (e) {
+    console.error(e);
+    $("invite-status").textContent = errorText(e);
+  }
+}
+$("new-invite").addEventListener("click", () => replaceInvite(true));
+$("stop-invite").addEventListener("click", () => replaceInvite(false));
 $("copy").addEventListener("click", async () => {
-  await navigator.clipboard.writeText($("invite-text").textContent);
+  await navigator.clipboard.writeText(inviteUrl());
   $("copy").textContent = "Kopiert";
-  setTimeout(() => { $("copy").textContent = "Kopier"; }, 2000);
+  setTimeout(() => { $("copy").textContent = "Kopier lenken"; }, 2000);
+});
+
+// ---------- Sletting ----------
+
+async function deletePlayerData(uid) {
+  const link = await getDoc(doc(db, "private", uid));
+  const batch = writeBatch(db);
+  if (link.exists()) batch.delete(doc(db, "scores", link.data().scoreId));
+  for (const name of ["logs", "private", "players"]) batch.delete(doc(db, name, uid));
+  await batch.commit();
+}
+
+for (const id of ["open-delete", "blocked-delete"]) {
+  $(id).addEventListener("click", () => {
+    $("delete-form").reset();
+    status($("delete-form"), "");
+    $("delete").showModal();
+  });
+}
+onSubmit($("delete-form"), async ({ password }) => {
+  const account = auth.currentUser;
+  await reauthenticateWithCredential(account, EmailAuthProvider.credential(account.email, password));
+  stopListening();
+  try {
+    await deletePlayerData(account.uid);
+    goodbye = "Kontoen din og alt som var lagret om deg, er slettet.";
+    await deleteUser(account);
+  } catch (e) {
+    goodbye = "";
+    console.error(e);
+    block("Noe stoppet slettingen før den var ferdig. Prøv igjen.", true);
+  }
 });
 
 // ---------- Oppstart ----------
@@ -562,29 +676,57 @@ function start() {
   auth = connectAuth(app);
   db = getFirestore(app);
 
-  onAuthStateChanged(auth, (u) => {
-    stopListening();
-    user = u;
-    people = [];
-    myLog = null;
-    openLogs = {};
-    sharedLogs = {};
-    scores = [];
-    myScoreId = null;
-    scoreChecked = false;
-    for (const d of document.querySelectorAll("dialog[open]")) d.close();
-    for (const f of document.querySelectorAll("form")) { f.reset(); status(f, ""); }
-    if (!u) return show("login");
+  onAuthStateChanged(auth, (u) => { if (!joining) startSession(u); });
+}
 
-    show("loading");
-    $("open-admin").hidden = u.uid !== adminUid;
+async function startSession(u) {
+  stopListening();
+  user = u;
+  people = [];
+  myLog = null;
+  openLogs = {};
+  sharedLogs = {};
+  scores = [];
+  myScoreId = null;
+  scoreChecked = false;
+  invites = [];
+  privates = {};
+  for (const d of document.querySelectorAll("dialog[open]")) d.close();
+  for (const f of document.querySelectorAll("form")) { f.reset(); status(f, ""); }
+  show("loading");
+
+  try {
+    if (!u) {
+      if (inviteCode && !goodbye) return await showJoin();
+      show("login");
+      status($("login-form"), goodbye);
+      goodbye = "";
+      return;
+    }
+    const isAdmin = u.uid === adminUid;
+    if (!isAdmin) {
+      const player = await getDoc(doc(db, "players", u.uid));
+      if (user !== u) return; // logget ut i mellomtiden
+      if (!player.exists()) {
+        if (inviteCode) return await showJoin();
+        return block("Kontoen din er ikke med i konkurransen. Åpne en invitasjonslenke for å bli med.", true);
+      }
+      if (!player.data().active) return block("Du har ikke lenger tilgang til telleren. Snakk med den som styrer den.", true);
+    }
+    if (inviteCode) forgetInvite();
+
+    $("open-admin").hidden = !isAdmin;
+    $("open-delete").hidden = isAdmin; // uten administrator kan ingen styre telleren
     today = dayNow();
     selected = clamp(today);
     month = dateOf(selected).getUTCMonth();
     draft = null;
     showTab("today");
     listenToPeople();
-  });
+  } catch (e) {
+    console.error(e);
+    block(errorText(e), Boolean(u));
+  }
 }
 
 function stopListening() {
@@ -599,7 +741,7 @@ function listen(source, onData, options = {}) {
     for (const d of document.querySelectorAll("dialog[open]")) d.close();
     block(e.code !== "permission-denied" ? errorText(e) :
       user.uid === adminUid ? "Databasen sa nei. Publiser den nyeste firestore.rules i Firebase, og last siden på nytt." :
-      "Kontoen din har ikke tilgang til telleren. Be den som styrer den om å legge deg til.", true);
+      "Du har ikke lenger tilgang til telleren. Snakk med den som styrer den.", true);
   }));
 }
 
@@ -639,6 +781,16 @@ function listenToNumbers() {
     scores = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     update();
   });
+  if (user.uid === adminUid) {
+    listen(collection(db, "invites"), (snap) => {
+      invites = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      update();
+    });
+    listen(collection(db, "private"), (snap) => {
+      privates = byId(snap);
+      update();
+    });
+  }
   listen(doc(db, "private", user.uid), (snap) => {
     myScoreId = snap.data()?.scoreId ?? null;
     update();
@@ -667,7 +819,7 @@ async function moveOldData() {
   try {
     for (const p of old) {
       const batch = writeBatch(db);
-      addPlayer(batch, p.id, p.name, p.days, p.active);
+      addPlayer(batch, p.id, p.name, { days: p.days, active: p.active });
       await batch.commit();
     }
   } catch (e) {

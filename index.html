@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 
@@ -20,7 +20,11 @@
 <main id="blocked" class="center" hidden>
   <h1>Pushups 2027</h1>
   <p id="blocked-text"></p>
-  <button id="blocked-logout" class="light" hidden>Logg ut</button>
+  <button id="blocked-login" class="light" hidden>Logg inn</button>
+  <div id="blocked-actions" class="buttons" hidden>
+    <button id="blocked-logout" class="light">Logg ut</button>
+    <button id="blocked-delete" class="link">Slett kontoen min</button>
+  </div>
 </main>
 
 <main id="login" class="center" hidden>
@@ -31,6 +35,24 @@
     <label>Passord <input name="password" type="password" autocomplete="current-password" required></label>
     <button class="primary">Logg inn</button>
     <button type="button" id="forgot" class="link">Glemt passordet?</button>
+    <a href="personvern.html">Hva lagres om meg?</a>
+    <p class="status" role="status"></p>
+  </form>
+</main>
+
+<!-- Vises når noen åpner en invitasjonslenke -->
+<main id="join" class="center" hidden>
+  <h1>Bli med på Pushups 2027</h1>
+  <p>Én mer for hver dag. 1 den 1. januar, 365 på nyttårsaften.</p>
+  <form id="join-form">
+    <label>Navn på ledertavlen <input name="name" maxlength="30" autocomplete="nickname" required></label>
+    <fieldset id="join-account">
+      <label>E-post <input name="email" type="email" autocomplete="username" required></label>
+      <label>Velg et passord, minst 8 tegn <input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+    </fieldset>
+    <p>De andre deltakerne ser navnet og pushupsene dine. Hvem som ser tallene, kan du endre etterpå. <a href="personvern.html" target="_blank">Les hva som lagres</a></p>
+    <button class="primary">Bli med</button>
+    <button type="button" id="join-login" class="link">Jeg har allerede bruker</button>
     <p class="status" role="status"></p>
   </form>
 </main>
@@ -56,6 +78,8 @@
         <button id="open-sharing">Hvem ser pushupsene mine?</button>
         <button id="open-name">Endre navn</button>
         <button id="open-password">Bytt passord</button>
+        <a href="personvern.html">Hva lagres om meg?</a>
+        <button id="open-delete">Slett kontoen min</button>
         <button id="logout">Logg ut</button>
       </div>
     </details>
@@ -127,19 +151,15 @@
   <div class="dialog-head"><h2 id="admin-title">Deltakere</h2><button class="link" data-close>Lukk</button></div>
   <ul id="people"></ul>
   <p id="people-status" class="status" role="status"></p>
-  <h3>Legg til deltaker</h3>
-  <form id="add-form">
-    <label>Navn <input name="name" maxlength="30" autocomplete="off" required></label>
-    <label>E-post <input name="email" type="email" autocomplete="off" required></label>
-    <label>Startpassord <input name="password" minlength="8" autocomplete="off" required></label>
-    <button class="primary">Legg til</button>
-    <p class="status" role="status"></p>
-  </form>
-  <div id="invite" hidden>
-    <p>Send dette til deltakeren:</p>
-    <pre id="invite-text"></pre>
-    <button id="copy" class="secondary">Kopier</button>
+  <h3>Inviter med lenke</h3>
+  <p id="invite-info"></p>
+  <pre id="invite-link" hidden></pre>
+  <div class="buttons">
+    <button id="copy" class="primary" hidden>Kopier lenken</button>
+    <button id="new-invite" class="secondary">Lag lenke</button>
+    <button id="stop-invite" class="link" hidden>Stopp lenken</button>
   </div>
+  <p id="invite-status" class="status" role="status"></p>
 </dialog>
 
 <dialog id="sharing" aria-labelledby="sharing-title">
@@ -180,7 +200,17 @@
 </dialog>
 
 <!-- Øk v-tallet her og på style.css når filene endres. Ellers kan nettleseren blande gammel og ny versjon. -->
-<script type="module" src="app.js?v=4"></script>
+<dialog id="delete" aria-labelledby="delete-title">
+  <div class="dialog-head"><h2 id="delete-title">Slett kontoen min</h2><button class="link" data-close>Lukk</button></div>
+  <form id="delete-form">
+    <p>Navnet, alle pushupsene og innloggingen din slettes for godt. Det kan ikke angres.</p>
+    <label>Skriv passordet ditt for å bekrefte <input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary danger">Slett alt om meg</button>
+    <p class="status" role="status"></p>
+  </form>
+</dialog>
+
+<script type="module" src="app.js?v=5"></script>
 <script>
   setTimeout(() => {
     document.getElementById("loading").textContent =
